@@ -11,15 +11,18 @@ interface BacktestPanelProps {
 }
 
 const STRATEGIES = [
+  { id: 'minervini', name: 'Minervini Trend' },
+  { id: 'rs52w', name: 'RS 52W High' },
+  { id: 'rsBo', name: 'RS B/O' },
+  { id: 'mtfRs', name: 'MTF RS' },
+  { id: 'rsMom', name: 'MACD(42, 43, 43)' },
+  { id: 'sectorRs', name: 'Sector RS' },
   { id: 'alpha', name: 'Alpha' },
   { id: 'sangam', name: 'Sangam' },
   { id: 'sangam2', name: 'Sangam 2.0' },
   { id: 'reversal', name: 'Reversal' },
-  { id: 'rs52w', name: 'RS 52W High' },
-  { id: 'rsBo', name: 'RS B/O' },
-  { id: 'rsMom', name: 'RS Mom' },
-  { id: 'sectorRs', name: 'Sector RS' },
-  { id: 'mtfRs', name: 'MTF RS' },
+  { id: 'mansfield', name: 'Mansfield RS' },
+  { id: 'insideBar', name: 'Inside Bar' },
 ];
 
 export function BacktestPanel({ chartData, timeframe, selectedStock }: BacktestPanelProps) {

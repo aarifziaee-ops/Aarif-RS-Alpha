@@ -97,11 +97,10 @@ export function runBacktest(chartData: any, timeframe: string): Record<string, B
              if (rsValue > maxRs && isGreen) isEntry = true;
            }
         } else if (strategy === 'rsMom') {
-           if (rsPositive && chartData.rsSeries[i-11]) {
-             const rsMom1 = rsValue - chartData.rsSeries[i-11].value;
-             const rsMom2 = chartData.rsSeries[i-2]?.value - chartData.rsSeries[i-12]?.value;
-             // Ensure proper trailing check
-             if (rsMom1 > 0 && rsMom1 > (rsMom2 || 0) && isGreen) isEntry = true;
+           if (chartData.macdHist && chartData.macdHist[i] && chartData.macdHist[i-1]) {
+             const latestHist = chartData.macdHist[i].value;
+             const prevHist = chartData.macdHist[i-1].value;
+             if (latestHist > 0 && latestHist > prevHist && isGreen) isEntry = true;
            }
         } else if (strategy === 'sectorRs') {
            if (rsPositive && chartData.rsSeries[i-21]) {

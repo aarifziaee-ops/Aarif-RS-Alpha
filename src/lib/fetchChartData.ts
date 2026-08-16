@@ -30,6 +30,44 @@ export function calculateEMA(values: number[], period: number): number[] {
   return ema;
 }
 
+export function calculateMACD(values: number[], fastPeriod: number, slowPeriod: number, signalPeriod: number) {
+  const fastEma = calculateEMA(values, fastPeriod);
+  const slowEma = calculateEMA(values, slowPeriod);
+  
+  const macdLine = new Array(values.length).fill(0);
+  for (let i = 0; i < values.length; i++) {
+    if (fastEma[i] !== null && slowEma[i] !== null) {
+      macdLine[i] = fastEma[i] - slowEma[i];
+    }
+  }
+
+  const validStartIndex = slowPeriod - 1;
+  if (validStartIndex >= values.length) {
+    return { macd: new Array(values.length).fill(null), signal: new Array(values.length).fill(null), hist: new Array(values.length).fill(null) };
+  }
+  
+  const validMacd = macdLine.slice(validStartIndex);
+  const validSignal = calculateEMA(validMacd, signalPeriod);
+  
+  const signalLine = new Array(values.length).fill(null);
+  for (let i = 0; i < validSignal.length; i++) {
+    signalLine[validStartIndex + i] = validSignal[i];
+  }
+  
+  const hist = new Array(values.length).fill(null);
+  const macdFormatted = new Array(values.length).fill(null);
+  for (let i = 0; i < values.length; i++) {
+    if (i >= validStartIndex) {
+       macdFormatted[i] = macdLine[i];
+       if (signalLine[i] !== null) {
+         hist[i] = macdLine[i] - signalLine[i];
+       }
+    }
+  }
+  
+  return { macd: macdFormatted, signal: signalLine, hist };
+}
+
 export async function fetchRawData(symbol: string, range: string, interval: string) {
   const baseUrl = typeof window === 'undefined' ? 'http://localhost:3000' : '';
   const res = await fetch(`${baseUrl}/api/historical?symbol=${encodeURIComponent(symbol)}&range=${range}&interval=${interval}`);
@@ -103,11 +141,8 @@ export async function getChartData(symbol: string, timeframe: string) {
   }
 
   const rsEmaArr = calculateEMA(rsValues, 123); // or whatever period we want, standard is 123
-
-  const rsMomArr = rsValues.map((v, i) => {
-    if (i < 10) return null;
-    return v - rsValues[i - 10];
-  });
+  
+  const macdData = calculateMACD(stock.map(s => s.close), 42, 43, 43);
 
   // Format data for lightweight charts
   const formatTime = (ts: number) => {
@@ -146,7 +181,9 @@ export async function getChartData(symbol: string, timeframe: string) {
       sma9Series: formatSeries(sma9Arr),
       rsSeries: formatSeries(rsValues),
       rsEma: formatSeries(rsEmaArr),
-      rsMom: formatSeries(rsMomArr as any),
+      macdHist: formatSeries(macdData.hist),
+      macdLine: formatSeries(macdData.macd),
+      macdSignal: formatSeries(macdData.signal),
       latestRs: rsValues[rsValues.length - 1],
       latestRsEma: rsEmaArr[rsEmaArr.length - 1]
   }

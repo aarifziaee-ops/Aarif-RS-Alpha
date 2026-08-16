@@ -1144,7 +1144,22 @@ export default function App() {
               </div>
               
               <div className="flex-1 w-full bg-[#131722] rounded border border-[#1e222d] overflow-hidden flex flex-col relative min-h-0 shadow-lg">
-                <StockChart data={selectedStock} defaultTimeframe={scannerTimeframe} strategy={strategy} market={market} />
+                <StockChart 
+                  data={selectedStock} 
+                  defaultTimeframe={scannerTimeframe} 
+                  strategy={strategy} 
+                  market={market}
+                  onNext={() => {
+                     const idx = filteredResults.findIndex(r => r.symbol === selectedStock.symbol);
+                     if (idx !== -1 && idx < filteredResults.length - 1) setSelectedStock(filteredResults[idx + 1]);
+                  }}
+                  onPrev={() => {
+                     const idx = filteredResults.findIndex(r => r.symbol === selectedStock.symbol);
+                     if (idx > 0) setSelectedStock(filteredResults[idx - 1]);
+                  }}
+                  hasNext={filteredResults.findIndex(r => r.symbol === selectedStock.symbol) !== -1 && filteredResults.findIndex(r => r.symbol === selectedStock.symbol) < filteredResults.length - 1}
+                  hasPrev={filteredResults.findIndex(r => r.symbol === selectedStock.symbol) > 0}
+                />
               </div>
             </section>
           )}
@@ -1155,7 +1170,7 @@ export default function App() {
 
       {/* Excel Sheet Tabs for Strategies */}
       <div className="flex items-end gap-1 bg-[#131722] px-4 pt-2 shrink-0 border-t border-[#2a2e39] overflow-x-auto" style={{ marginBottom: '-1px', zIndex: 10 }}>
-        {(['minervini', 'rs52w', 'mansfield', 'rsBo', 'mtfRs', 'rsMom', 'sectorRs', 'reversal', 'alpha', 'sangam', 'sangam2', 'insideBar'] as const).map((s) => (
+        {(['minervini', 'rs52w', 'rsBo', 'mtfRs', 'rsMom', 'sectorRs', 'alpha', 'sangam', 'sangam2', 'reversal', 'mansfield', 'insideBar'] as const).map((s) => (
           <button
             key={s}
             onClick={() => setStrategy(s)}
@@ -1167,7 +1182,7 @@ export default function App() {
             )}
             style={strategy === s ? { borderBottomColor: '#1e222d' } : {}}
           >
-            {s === 'alpha' ? 'Alpha' : s === 'sangam' ? 'Sangam' : s === 'sangam2' ? 'Sangam 2.0' : s === 'reversal' ? 'Reversal' : s === 'minervini' ? 'Minervini Trend' : s === 'rs52w' ? 'RS 52W High' : s === 'mansfield' ? 'Mansfield RS' : s === 'rsBo' ? 'RS B/O' : s === 'rsMom' ? 'RS Mom' : s === 'sectorRs' ? 'Sector RS' : s === 'insideBar' ? 'Inside Bar' : 'MTF RS'}
+            {s === 'alpha' ? 'Alpha' : s === 'sangam' ? 'Sangam' : s === 'sangam2' ? 'Sangam 2.0' : s === 'reversal' ? 'Reversal' : s === 'minervini' ? 'Minervini Trend' : s === 'rs52w' ? 'RS 52W High' : s === 'mansfield' ? 'Mansfield RS' : s === 'rsBo' ? 'RS B/O' : s === 'rsMom' ? 'MACD(42, 43, 43)' : s === 'sectorRs' ? 'Sector RS' : s === 'insideBar' ? 'Inside Bar' : 'MTF RS'}
           </button>
         ))}
       </div>

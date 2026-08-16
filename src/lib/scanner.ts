@@ -80,6 +80,44 @@ function calculateEMA(values: number[], period: number): number[] {
   return ema;
 }
 
+function calculateMACD(values: number[], fastPeriod: number, slowPeriod: number, signalPeriod: number) {
+  const fastEma = calculateEMA(values, fastPeriod);
+  const slowEma = calculateEMA(values, slowPeriod);
+  
+  const macdLine = new Array(values.length).fill(0);
+  for (let i = 0; i < values.length; i++) {
+    if (fastEma[i] !== null && slowEma[i] !== null) {
+      macdLine[i] = fastEma[i] - slowEma[i];
+    }
+  }
+
+  const validStartIndex = slowPeriod - 1;
+  if (validStartIndex >= values.length) {
+    return { macd: new Array(values.length).fill(null), signal: new Array(values.length).fill(null), hist: new Array(values.length).fill(null) };
+  }
+  
+  const validMacd = macdLine.slice(validStartIndex);
+  const validSignal = calculateEMA(validMacd, signalPeriod);
+  
+  const signalLine = new Array(values.length).fill(null);
+  for (let i = 0; i < validSignal.length; i++) {
+    signalLine[validStartIndex + i] = validSignal[i];
+  }
+  
+  const hist = new Array(values.length).fill(null);
+  const macdFormatted = new Array(values.length).fill(null);
+  for (let i = 0; i < values.length; i++) {
+    if (i >= validStartIndex) {
+       macdFormatted[i] = macdLine[i];
+       if (signalLine[i] !== null) {
+         hist[i] = macdLine[i] - signalLine[i];
+       }
+    }
+  }
+  
+  return { macd: macdFormatted, signal: signalLine, hist };
+}
+
 function aggregateWeekly(dailyData: any[]): WeeklyBar[] {
   const weeks = new Map<string, WeeklyBar>();
   
@@ -310,10 +348,13 @@ export async function runScan(onProgress: (scanned: number, total: number) => vo
       }
 
       let rsMomPassed = false;
-      if (dailyRsValues.length > 20) {
-          const rsMom1 = latestRs - dailyRsValues[dailyRsValues.length - 11];
-          const rsMom2 = dailyRsValues[dailyRsValues.length - 2] - dailyRsValues[dailyRsValues.length - 12];
-          rsMomPassed = rsPositive && rsMom1 > 0 && rsMom1 > rsMom2;
+      if (closes.length > 50) {
+          const macdResult = calculateMACD(closes, 42, 43, 43);
+          const latestHist = macdResult.hist[macdResult.hist.length - 1];
+          const prevHist = macdResult.hist[macdResult.hist.length - 2];
+          if (latestHist !== null && prevHist !== null) {
+             rsMomPassed = latestHist > 0 && latestHist > prevHist;
+          }
       }
 
       let sectorRsPassed = false;

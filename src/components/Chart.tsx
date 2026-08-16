@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, IChartApi, CandlestickSeries, LineSeries, HistogramSeries } from 'lightweight-charts';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { ScanResult } from '../lib/types';
 import { getChartData } from '../lib/fetchChartData';
 import { BacktestPanel } from './BacktestPanel';
@@ -15,11 +16,15 @@ interface ChartProps {
   defaultTimeframe?: string;
   strategy?: string;
   market?: string;
+  onNext?: () => void;
+  onPrev?: () => void;
+  hasNext?: boolean;
+  hasPrev?: boolean;
 }
 
 const TIMEFRAMES = ['1H', '1D', '1W', '1M'];
 
-export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', market = 'stocks' }: ChartProps) {
+export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', market = 'stocks', onNext, onPrev, hasNext, hasPrev }: ChartProps) {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const rsChartContainerRef = useRef<HTMLDivElement>(null);
   const momChartContainerRef = useRef<HTMLDivElement>(null);
@@ -30,6 +35,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
   const [timeframe, setTimeframe] = useState(defaultTimeframe);
   const [view, setView] = useState<'chart' | 'backtest'>('chart');
   const [hoverData, setHoverData] = useState<any>(null);
+  const [isFullScreen, setIsFullScreen] = useState(false);
 
   useEffect(() => {
     setTimeframe(defaultTimeframe);
@@ -201,17 +207,27 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
 
     addLineSeries(rsChart, '#ffeb3b', chartData.rsEma, 1);
 
-    let momSeries: any = null;
+    let macdHistSeries: any = null;
+    let macdLineSeries: any = null;
+    let macdSignalSeries: any = null;
+
     if (momChart) {
-      momSeries = momChart.addSeries(HistogramSeries, { 
+      macdHistSeries = momChart.addSeries(HistogramSeries, { 
         color: '#2962ff', priceLineVisible: false 
       });
-      const momData = chartData.rsMom.map((d: any) => ({
+      const histData = chartData.macdHist.map((d: any) => ({
         time: d.time,
         value: d.value,
         color: d.value >= 0 ? 'rgba(0, 255, 157, 0.5)' : 'rgba(244, 67, 54, 0.5)'
       }));
-      momSeries.setData(momData);
+      macdHistSeries.setData(histData);
+
+      macdLineSeries = momChart.addSeries(LineSeries, { color: '#2962ff', lineWidth: 2, priceLineVisible: false });
+      macdLineSeries.setData(chartData.macdLine);
+      
+      macdSignalSeries = momChart.addSeries(LineSeries, { color: '#ff9800', lineWidth: 2, priceLineVisible: false });
+      macdSignalSeries.setData(chartData.macdSignal);
+
       momChart.timeScale().fitContent();
     }
 
@@ -253,7 +269,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
         if (momChart) momChart.clearCrosshairPosition();
       } else {
         rsChart.setCrosshairPosition(param.point.x, param.time, rsSeries);
-        if (momChart && momSeries) momChart.setCrosshairPosition(param.point.x, param.time, momSeries);
+        if (momChart && macdHistSeries) momChart.setCrosshairPosition(param.point.x, param.time, macdHistSeries);
       }
     });
     
@@ -263,7 +279,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
         if (momChart) momChart.clearCrosshairPosition();
       } else {
         chart.setCrosshairPosition(param.point.x, param.time, candleSeries);
-        if (momChart && momSeries) momChart.setCrosshairPosition(param.point.x, param.time, momSeries);
+        if (momChart && macdHistSeries) momChart.setCrosshairPosition(param.point.x, param.time, macdHistSeries);
       }
     });
 
@@ -295,7 +311,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
   }
 
   return (
-    <div className="w-full h-full flex flex-col relative bg-[#131722]">
+    <div className={cn("flex flex-col relative bg-[#131722]", isFullScreen ? "fixed inset-0 z-[100]" : "w-full h-full")}>
       {loading && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0d1017]/50 backdrop-blur-sm">
            <span className="text-[#00ff9d] text-sm font-mono animate-pulse">Loading Data...</span>
@@ -303,7 +319,10 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
       )}
       
       <div className="absolute top-2 left-3 z-10 flex items-center gap-4">
-        <div className="flex items-center gap-1 bg-[#1e222d] p-1 rounded">
+        {isFullScreen && data && (
+           <span className="text-white font-bold uppercase tracking-wider text-sm md:text-base mr-2">{data.name} <span className="text-[#848e9c] text-xs ml-1">{data.symbol}</span></span>
+        )}
+        <div className="flex items-center gap-1 bg-[#1e222d] p-1 rounded hidden sm:flex">
           {TIMEFRAMES.map(tf => (
             <button
               key={tf}
@@ -319,7 +338,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
           ))}
         </div>
         
-        <div className="flex items-center gap-1 bg-[#1e222d] p-1 rounded">
+        <div className="flex items-center gap-1 bg-[#1e222d] p-1 rounded hidden sm:flex">
           <button
             onClick={() => setView('chart')}
             className={`px-3 py-0.5 text-xs font-mono rounded ${
@@ -337,6 +356,36 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
             Performance Backtest
           </button>
         </div>
+      </div>
+
+      <div className="absolute top-2 right-3 z-10 flex items-center gap-2">
+        {isFullScreen && (
+          <div className="flex bg-[#1e222d] rounded overflow-hidden shadow-md mr-2">
+            <button
+              onClick={onPrev}
+              disabled={!hasPrev}
+              className="text-[#848e9c] hover:text-white disabled:opacity-30 disabled:hover:text-[#848e9c] bg-[#1e222d] hover:bg-[#2a2e39] px-3 py-1 transition-colors border-r border-[#2a2e39]"
+              title="Previous Stock"
+            >
+              ←
+            </button>
+            <button
+              onClick={onNext}
+              disabled={!hasNext}
+              className="text-[#848e9c] hover:text-white disabled:opacity-30 disabled:hover:text-[#848e9c] bg-[#1e222d] hover:bg-[#2a2e39] px-3 py-1 transition-colors"
+              title="Next Stock"
+            >
+              →
+            </button>
+          </div>
+        )}
+        <button
+          onClick={() => setIsFullScreen(!isFullScreen)}
+          className="p-1.5 bg-[#1e222d] text-[#848e9c] hover:text-white rounded transition-colors"
+          title={isFullScreen ? "Minimize" : "Fullscreen"}
+        >
+          {isFullScreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </button>
       </div>
 
       {view === 'backtest' && chartData && data ? (
@@ -368,7 +417,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
           <div ref={rsChartContainerRef} className="w-full flex-[0.75] min-h-[60px]" />
           
           <div className="px-3 py-1.5 border-t border-b border-[#1e222d] bg-[#0d1017]/80 flex items-center gap-4 shrink-0 shadow-inner">
-              <span className="text-[9px] font-bold text-[#d1d4dc] uppercase tracking-wider">Indicator: RS Momentum</span>
+              <span className="text-[9px] font-bold text-[#d1d4dc] uppercase tracking-wider">Indicator: MACD(42, 43, 43)</span>
           </div>
           <div ref={momChartContainerRef} className="w-full flex-[0.5] min-h-[40px]" />
         </>
