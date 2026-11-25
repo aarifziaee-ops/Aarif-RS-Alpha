@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar, Cell } from 'recharts';
 import { runBacktest, BacktestResult } from '../lib/backtest';
-import { ScanResult } from '../lib/types';
+import { ScanResult, isDollarSymbol, getCurrencySymbol } from '../lib/types';
 import { cn } from './StockTable';
 
 interface BacktestPanelProps {
@@ -27,6 +27,7 @@ const STRATEGIES = [
 
 export function BacktestPanel({ chartData, timeframe, selectedStock }: BacktestPanelProps) {
   const [activeStrategy, setActiveStrategy] = React.useState('alpha');
+  const currency = getCurrencySymbol(selectedStock?.symbol);
 
   const backtestResults = useMemo(() => {
     if (!chartData) return null;
@@ -35,11 +36,20 @@ export function BacktestPanel({ chartData, timeframe, selectedStock }: BacktestP
 
   if (!backtestResults) return null;
 
-  const currentResult = backtestResults[activeStrategy];
+  const currentResult = backtestResults[activeStrategy] || {
+    totalProfitPct: 0,
+    winRate: 0,
+    totalTrades: 0,
+    maxDrawdown: 0,
+    capitalCurve: [],
+    trades: []
+  };
 
   return (
     <div className="w-full h-full flex flex-col p-4 overflow-y-auto bg-[#0d1017]">
-      <h2 className="text-xl font-bold text-white mb-4">Strategy Performance: {selectedStock.name} ({timeframe})</h2>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+        <h2 className="text-xl font-bold text-white">Strategy Performance: {selectedStock.name} ({timeframe})</h2>
+      </div>
       
       {/* Strategy selector */}
       <div className="flex bg-[#1e222d] p-1 rounded-lg mb-6 max-w-full overflow-x-auto shrink-0">
@@ -83,7 +93,7 @@ export function BacktestPanel({ chartData, timeframe, selectedStock }: BacktestP
                   contentStyle={{ backgroundColor: '#131722', border: '1px solid #2a2e39', color: '#fff' }}
                   itemStyle={{ color: '#00ff9d' }}
                   labelStyle={{ color: '#848e9c' }}
-                  formatter={(value: number) => [`₹${value.toFixed(2)}`, 'Capital']}
+                  formatter={(value: number) => [`${currency}${value.toFixed(2)}`, 'Capital']}
                 />
                 <Area type="monotone" dataKey="value" stroke="#2962ff" fillOpacity={1} fill="url(#colorValue)" />
               </AreaChart>

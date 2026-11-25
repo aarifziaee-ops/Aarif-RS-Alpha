@@ -4,6 +4,48 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Nifty Scanner</title>
+    <meta name="description" content="Institutional market scanner, Sector Momentum (RRG) indicator, and automated sector-to-stock profit engine scanning winning breakout strategies with dynamic risk management." />
+    <meta property="og:title" content="Nifty Scanner" />
+    <meta property="og:description" content="Institutional market scanner, Sector Momentum (RRG) indicator, and automated sector-to-stock profit engine scanning winning breakout strategies with dynamic risk management." />
+    <script>
+      (function() {
+        function shouldSuppress(msg) {
+          if (!msg) return false;
+          var str = String(msg);
+          return str.indexOf('Failed to fetch') !== -1 ||
+                 str.indexOf('NetworkError') !== -1 ||
+                 str.indexOf('Load failed') !== -1 ||
+                 str.indexOf('ResizeObserver') !== -1 ||
+                 str.indexOf('TypeError: Network') !== -1;
+        }
+
+        window.addEventListener('error', function(e) {
+          var msg = (e && (e.message || (e.error && e.error.message))) || '';
+          if (shouldSuppress(msg)) {
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            if (e.preventDefault) e.preventDefault();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(e) {
+          var reason = (e && e.reason && (e.reason.message || e.reason.name || e.reason)) || '';
+          if (shouldSuppress(reason)) {
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            if (e.preventDefault) e.preventDefault();
+            return true;
+          }
+        }, true);
+
+        var prevOnError = window.onerror;
+        window.onerror = function(msg, url, line, col, err) {
+          if (shouldSuppress(msg || (err && err.message))) {
+            return true;
+          }
+          if (prevOnError) return prevOnError.apply(this, arguments);
+        };
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

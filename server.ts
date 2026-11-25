@@ -4,26 +4,79 @@ import path from "path";
 import fetch from "node-fetch";
 import YahooFinance from "yahoo-finance2";
 import { GoogleGenAI } from "@google/genai";
-const yahooFinance = new YahooFinance();
+
+const yahooFinance = new YahooFinance({ 
+  suppressNotices: ['yahooSurvey'],
+  validation: {
+    logErrors: false,
+    logOptionsErrors: false,
+    allowAdditionalProps: true
+  }
+});
+
+// Common symbol alias mapping for renamed / merged / Yahoo-discrepant tickers
+const SYMBOL_ALIASES: Record<string, string> = {
+  'HPCL.NS': 'HINDPETRO.NS',
+  'HPCL': 'HINDPETRO.NS',
+  'L&T.NS': 'LT.NS',
+  'L&T': 'LT.NS',
+  'HUL.NS': 'HINDUNILVR.NS',
+  'HUL': 'HINDUNILVR.NS',
+  'LOMBARD.NS': 'ICICIGI.NS',
+  'MCDOWELL-N.NS': 'UNITDSPR.NS',
+  'MACROTECH.NS': 'LODHA.NS',
+  'SRTRANSFIN.NS': 'SHRIRAMFIN.NS',
+  'IBREALEST.NS': 'SIGNATURE.NS',
+  'TV18BRDCST.NS': 'NETWORK18.NS',
+  'TIPSINDLTD.NS': 'TIPSMUSIC.NS',
+  'DELTA.NS': 'DELTACORP.NS',
+  'TATAMOTORS.NS': 'TMPV.NS',
+  'TATAMOTORS': 'TMPV.NS'
+};
+
+function resolveSymbol(symbol: string): string {
+  if (!symbol) return symbol;
+  const upper = symbol.trim().toUpperCase();
+  return SYMBOL_ALIASES[upper] || upper;
+}
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+
+  // CORS middleware for iframe and cross-origin security - MUST be first
+  app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(204);
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '10mb' }));
+
   const PORT = 3000;
+
+  // Health check endpoint
+  app.get("/api/health", (req, res) => {
+    res.json({ status: "ok" });
+  });
 
   // Simple in-memory cache to avoid hitting Yahoo Finance rate limits
   const cache = new Map<string, any>();
 
   // API Route to fetch historical data reliably (Proxying Yahoo Finance)
   app.get("/api/historical", async (req, res) => {
-    const symbol = req.query.symbol as string;
+    const rawSymbol = req.query.symbol as string;
     const range = (req.query.range as string) || "10y";
     const interval = (req.query.interval as string) || "1d";
 
-    if (!symbol) {
+    if (!rawSymbol) {
       return res.status(400).json({ error: "Missing symbol" });
     }
 
+    const symbol = resolveSymbol(rawSymbol);
     const cacheKey = `${symbol}-${range}-${interval}`;
     if (cache.has(cacheKey)) {
       return res.json(cache.get(cacheKey));
@@ -43,8 +96,8 @@ async function startServer() {
       else if (range === 'max') { queryOptions.period1 = new Date('1990-01-01'); }
       else { queryOptions.period1 = new Date('1990-01-01'); }
 
-      const result = await yahooFinance.chart(symbol, queryOptions);
-      const rawData = result.quotes as any[];
+      const result: any = await yahooFinance.chart(symbol, queryOptions, { validateResult: false });
+      const rawData = (result?.quotes || []) as any[];
       
       if (!rawData || rawData.length === 0) {
          throw new Error("No data found for symbol");
@@ -88,8 +141,8 @@ async function startServer() {
       return res.json(data);
 
     } catch (error: any) {
-      console.error(`Error fetching proxy data for ${symbol}:`, error?.name || 'Error');
-      res.status(500).json({ error: "Failed to fetch data", details: error?.name || 'Error' });
+      console.warn(`[Proxy] Note: Could not load proxy data for ${symbol}:`, error?.message || error?.name || 'Error');
+      res.status(404).json({ error: "Historical data unavailable", details: error?.message || error?.name || 'Error' });
     }
   });
 
@@ -103,11 +156,13 @@ async function startServer() {
     const results: Record<string, string> = {};
     
     try {
-      await Promise.all(symbols.map(async (symbol) => {
+      await Promise.all(symbols.map(async (rawSym) => {
         try {
-          const result = await yahooFinance.quoteSummary(symbol, { modules: ['assetProfile'] });
+          const targetSym = resolveSymbol(rawSym);
+          const result: any = await yahooFinance.quoteSummary(targetSym, { modules: ['assetProfile'] }, { validateResult: false });
           if (result && result.assetProfile && result.assetProfile.sector) {
-            results[symbol] = result.assetProfile.sector;
+            results[rawSym] = result.assetProfile.sector;
+            results[targetSym] = result.assetProfile.sector;
           }
         } catch (e) {
           // ignore individual symbol errors
@@ -115,8 +170,330 @@ async function startServer() {
       }));
       res.json(results);
     } catch (e: any) {
-      console.error("Sectors error:", e?.name || 'Error');
-      res.status(500).json({ error: "Failed to fetch sectors" });
+      console.warn("Sectors lookup notice:", e?.message || e?.name || 'Error');
+      res.json(results); // Return partial/empty results gracefully
+    }
+  });
+
+  // Sector Momentum Indicator API (Relative Strength vs Nifty 50, S&P 500, or BTC)
+  const momentumCache = new Map<string, { data: any; expiry: number }>();
+
+  app.get("/api/sector-momentum", async (req, res) => {
+    const market = ((req.query.market as string) || 'in').toLowerCase();
+    const timeframe = ((req.query.timeframe as string) || '3mo').toLowerCase();
+    const cacheKey = `${market}-${timeframe}`;
+
+    const cached = momentumCache.get(cacheKey);
+    if (cached && cached.expiry > Date.now()) {
+      return res.json(cached.data);
+    }
+
+    const SECTOR_CONFIGS: Record<string, {
+      benchmark: { symbol: string; name: string };
+      marketLabel: string;
+      sectors: { symbol: string; name: string }[];
+    }> = {
+      'in': {
+        benchmark: { symbol: '^NSEI', name: 'Nifty 50' },
+        marketLabel: 'Indian Sectors',
+        sectors: [
+          { symbol: '^NSEBANK', name: 'Nifty Bank' },
+          { symbol: '^CNXIT', name: 'Nifty IT' },
+          { symbol: '^CNXAUTO', name: 'Nifty Auto' },
+          { symbol: '^CNXPHARMA', name: 'Nifty Pharma' },
+          { symbol: '^CNXMETAL', name: 'Nifty Metal' },
+          { symbol: '^CNXFMCG', name: 'Nifty FMCG' },
+          { symbol: '^CNXREALTY', name: 'Nifty Realty' },
+          { symbol: '^CNXENERGY', name: 'Nifty Energy' },
+          { symbol: '^CNXINFRA', name: 'Nifty Infrastructure' },
+          { symbol: '^CNXMEDIA', name: 'Nifty Media' },
+          { symbol: '^CNXPSE', name: 'Nifty PSE' },
+          { symbol: '^CNXPSUBANK', name: 'Nifty PSU Bank' },
+          { symbol: '^CNXFIN', name: 'Nifty Financial Services' }
+        ]
+      },
+      'us': {
+        benchmark: { symbol: '^GSPC', name: 'S&P 500' },
+        marketLabel: 'US Sectors',
+        sectors: [
+          { symbol: 'XLK', name: 'Technology' },
+          { symbol: 'XLF', name: 'Financials' },
+          { symbol: 'XLV', name: 'Health Care' },
+          { symbol: 'XLE', name: 'Energy' },
+          { symbol: 'XLI', name: 'Industrials' },
+          { symbol: 'XLY', name: 'Consumer Discretionary' },
+          { symbol: 'XLP', name: 'Consumer Staples' },
+          { symbol: 'XLC', name: 'Communication Services' },
+          { symbol: 'XLB', name: 'Materials' },
+          { symbol: 'XLU', name: 'Utilities' },
+          { symbol: 'XLRE', name: 'Real Estate' }
+        ]
+      },
+      'crypto': {
+        benchmark: { symbol: 'BTC-USD', name: 'Bitcoin' },
+        marketLabel: 'Crypto Categories',
+        sectors: [
+          { symbol: 'ETH-USD', name: 'Ethereum / Smart Contracts' },
+          { symbol: 'SOL-USD', name: 'Solana Ecosystem' },
+          { symbol: 'BNB-USD', name: 'BNB Chain' },
+          { symbol: 'AVAX-USD', name: 'Avalanche / L1' },
+          { symbol: 'UNI-USD', name: 'DeFi & DEX' },
+          { symbol: 'LINK-USD', name: 'Oracles & Web3 Infra' },
+          { symbol: 'DOGE-USD', name: 'Memecoins & Culture' },
+          { symbol: 'NEAR-USD', name: 'AI & Scalable Chains' },
+          { symbol: 'FET-USD', name: 'AI Agents & Compute' },
+          { symbol: 'MATIC-USD', name: 'Layer 2 Rollups' },
+          { symbol: 'AAVE-USD', name: 'DeFi Lending' }
+        ]
+      }
+    };
+
+    const config = SECTOR_CONFIGS[market] || SECTOR_CONFIGS['in'];
+
+    try {
+      const now = new Date();
+      let daysLookback = 90;
+      if (timeframe === '1w') daysLookback = 7;
+      else if (timeframe === '1mo') daysLookback = 30;
+      else if (timeframe === '3mo') daysLookback = 90;
+      else if (timeframe === '6mo') daysLookback = 180;
+      else if (timeframe === '1y') daysLookback = 365;
+
+      const windowStartDate = new Date(now.getTime() - daysLookback * 24 * 60 * 60 * 1000);
+      // Fetch extra 150 days before the window so 50-day SMA of RS has stable history
+      const fetchPeriod1 = new Date(windowStartDate.getTime() - 150 * 24 * 60 * 60 * 1000);
+
+      // Fetch benchmark & sectors in parallel
+      const [benchmarkResult, ...sectorResults] = await Promise.all([
+        yahooFinance.chart(config.benchmark.symbol, { interval: '1d', period1: fetchPeriod1 }, { validateResult: false }).catch(err => {
+          console.warn(`[SectorMomentum] Benchmark error:`, err?.message);
+          return null;
+        }),
+        ...config.sectors.map(s => 
+          yahooFinance.chart(resolveSymbol(s.symbol), { interval: '1d', period1: fetchPeriod1 }, { validateResult: false }).catch(err => {
+            console.warn(`[SectorMomentum] ${s.symbol} error:`, err?.message);
+            return null;
+          })
+        )
+      ]);
+
+      const bResult = benchmarkResult as any;
+      if (!bResult || !bResult.quotes || bResult.quotes.length === 0) {
+        return res.status(502).json({ error: `Could not fetch benchmark index ${config.benchmark.symbol}` });
+      }
+
+      // Build benchmark series & date map
+      const benchmarkQuotes = (bResult.quotes as any[]).filter(q => q && q.close != null && q.date);
+      const bMap = new Map<string, number>();
+      benchmarkQuotes.forEach(q => {
+        const dStr = new Date(q.date).toISOString().split('T')[0];
+        bMap.set(dStr, q.close);
+      });
+
+      // Filter benchmark quotes to current timeframe window
+      const bWindowQuotes = benchmarkQuotes.filter(q => new Date(q.date) >= windowStartDate);
+      const bLatestPrice = benchmarkQuotes[benchmarkQuotes.length - 1]?.close || 0;
+      const bPrevPrice = benchmarkQuotes.length > 1 ? benchmarkQuotes[benchmarkQuotes.length - 2]?.close : bLatestPrice;
+      const bTodayChange = bLatestPrice - bPrevPrice;
+      const bTodayChangePct = bPrevPrice ? (bTodayChange / bPrevPrice) * 100 : 0;
+      const bWindowStartPrice = bWindowQuotes[0]?.close || benchmarkQuotes[0]?.close || bLatestPrice;
+      const bPeriodReturnPct = bWindowStartPrice ? ((bLatestPrice - bWindowStartPrice) / bWindowStartPrice) * 100 : 0;
+
+      const sectorsData: any[] = [];
+
+      for (let i = 0; i < config.sectors.length; i++) {
+        const sectorDef = config.sectors[i];
+        const resObj: any = sectorResults[i];
+        if (!resObj || !resObj.quotes) continue;
+
+        const quotes = (resObj.quotes as any[]).filter(q => q && q.close != null && q.date);
+        if (quotes.length < 10) continue;
+
+        // Pair with benchmark on exact dates
+        const aligned: { date: string; timestamp: number; sClose: number; bClose: number; rs: number }[] = [];
+        for (const q of quotes) {
+          const dStr = new Date(q.date).toISOString().split('T')[0];
+          const bClose = bMap.get(dStr);
+          if (bClose != null && bClose > 0 && q.close != null && q.close > 0) {
+            aligned.push({
+              date: dStr,
+              timestamp: Math.floor(new Date(q.date).getTime() / 1000),
+              sClose: q.close,
+              bClose: bClose,
+              rs: q.close / bClose
+            });
+          }
+        }
+
+        if (aligned.length < 5) continue;
+
+        // Calculate 50 SMA of RS for Mansfield RS & RS-Ratio
+        const rsValues = aligned.map(a => a.rs);
+        const rsSma50: (number | null)[] = [];
+        const SMA_WINDOW = Math.min(50, Math.max(10, Math.floor(rsValues.length / 2)));
+        for (let j = 0; j < rsValues.length; j++) {
+          if (j < SMA_WINDOW - 1) {
+            rsSma50.push(null);
+          } else {
+            const sum = rsValues.slice(j - SMA_WINDOW + 1, j + 1).reduce((acc, val) => acc + val, 0);
+            rsSma50.push(sum / SMA_WINDOW);
+          }
+        }
+
+        // RS-Ratio (normalized around 100)
+        const rsRatios: number[] = [];
+        for (let j = 0; j < rsValues.length; j++) {
+          const sma = rsSma50[j];
+          if (sma == null || sma === 0) {
+            rsRatios.push(100);
+          } else {
+            rsRatios.push(100 + ((rsValues[j] / sma) - 1) * 100);
+          }
+        }
+
+        const latestIdx = rsRatios.length - 1;
+        const latestRatio = rsRatios[latestIdx] || 100;
+
+        // RS-Momentum (10-period rate of change of RS-Ratio, normalized around 100)
+        const momLag = Math.min(10, Math.max(2, Math.floor(rsRatios.length / 4)));
+        const prevRatio = rsRatios[Math.max(0, latestIdx - momLag)] || 100;
+        const rsMomentum = prevRatio ? 100 + ((latestRatio - prevRatio) / prevRatio) * 100 : 100;
+
+        // Mansfield RS (at latest date)
+        const latestSma = rsSma50[latestIdx];
+        const mansfieldRs = latestSma && latestSma > 0 ? ((rsValues[latestIdx] / latestSma) - 1) * 100 : 0;
+
+        // Quadrant Classification (Leading, Weakening, Lagging, Improving)
+        let quadrant: 'LEADING' | 'WEAKENING' | 'LAGGING' | 'IMPROVING';
+        if (latestRatio >= 100 && rsMomentum >= 100) {
+          quadrant = 'LEADING';
+        } else if (latestRatio >= 100 && rsMomentum < 100) {
+          quadrant = 'WEAKENING';
+        } else if (latestRatio < 100 && rsMomentum < 100) {
+          quadrant = 'LAGGING';
+        } else {
+          quadrant = 'IMPROVING';
+        }
+
+        // Window return & price statistics
+        const windowAligned = aligned.filter(a => new Date(a.date) >= windowStartDate);
+        const activeWindow = windowAligned.length >= 2 ? windowAligned : aligned;
+
+        const sStartPrice = activeWindow[0].sClose;
+        const sEndPrice = activeWindow[activeWindow.length - 1].sClose;
+        const sPeriodReturnPct = sStartPrice ? ((sEndPrice - sStartPrice) / sStartPrice) * 100 : 0;
+
+        const bWindowStart = activeWindow[0].bClose;
+        const bWindowEnd = activeWindow[activeWindow.length - 1].bClose;
+        const bAlignedPeriodReturn = bWindowStart ? ((bWindowEnd - bWindowStart) / bWindowStart) * 100 : 0;
+
+        const excessReturnPct = sPeriodReturnPct - bAlignedPeriodReturn;
+
+        const sLatestPrice = quotes[quotes.length - 1].close;
+        const sPrevPrice = quotes.length > 1 ? quotes[quotes.length - 2].close : sLatestPrice;
+        const sTodayChange = sLatestPrice - sPrevPrice;
+        const sTodayChangePct = sPrevPrice ? (sTodayChange / sPrevPrice) * 100 : 0;
+
+        // Trend history normalized to 0% at window start
+        const trendHistory = activeWindow.map((pt) => {
+          const sRet = sStartPrice ? ((pt.sClose - sStartPrice) / sStartPrice) * 100 : 0;
+          const bRet = bWindowStart ? ((pt.bClose - bWindowStart) / bWindowStart) * 100 : 0;
+          return {
+            date: pt.date,
+            timestamp: pt.timestamp,
+            sectorReturnPct: Number(sRet.toFixed(2)),
+            benchmarkReturnPct: Number(bRet.toFixed(2)),
+            relativeStrengthPct: Number((sRet - bRet).toFixed(2))
+          };
+        });
+
+        // Downsample trend history to maximum 40 points if very long
+        let sampledTrend = trendHistory;
+        if (trendHistory.length > 45) {
+          const step = Math.ceil(trendHistory.length / 35);
+          sampledTrend = trendHistory.filter((_, idx) => idx % step === 0 || idx === trendHistory.length - 1);
+        }
+
+        // Composite Momentum Score (0-100)
+        // High excess return + high mansfield + positive rsMomentum gives higher score
+        const normExcess = Math.min(Math.max((excessReturnPct + 20) / 40, 0), 1) * 45;
+        const normMansfield = Math.min(Math.max((mansfieldRs + 15) / 30, 0), 1) * 30;
+        const normMom = Math.min(Math.max((rsMomentum - 95) / 10, 0), 1) * 25;
+        const momentumScore = Math.min(Math.max(Math.round(normExcess + normMansfield + normMom), 1), 99);
+
+        sectorsData.push({
+          symbol: sectorDef.symbol,
+          name: sectorDef.name,
+          currentPrice: Number(sLatestPrice.toFixed(2)),
+          todayChange: Number(sTodayChange.toFixed(2)),
+          todayChangePct: Number(sTodayChangePct.toFixed(2)),
+          periodReturnPct: Number(sPeriodReturnPct.toFixed(2)),
+          excessReturnPct: Number(excessReturnPct.toFixed(2)),
+          mansfieldRs: Number(mansfieldRs.toFixed(2)),
+          rsRatio: Number(latestRatio.toFixed(2)),
+          rsMomentum: Number(rsMomentum.toFixed(2)),
+          quadrant,
+          momentumScore,
+          trendHistory: sampledTrend
+        });
+      }
+
+      // Sort sectors by excess return (highest relative strength first)
+      sectorsData.sort((a, b) => b.excessReturnPct - a.excessReturnPct);
+      sectorsData.forEach((s, idx) => { s.rank = idx + 1; });
+
+      // Summary metrics
+      const leadingCount = sectorsData.filter(s => s.quadrant === 'LEADING').length;
+      const weakeningCount = sectorsData.filter(s => s.quadrant === 'WEAKENING').length;
+      const laggingCount = sectorsData.filter(s => s.quadrant === 'LAGGING').length;
+      const improvingCount = sectorsData.filter(s => s.quadrant === 'IMPROVING').length;
+
+      const topLeader = sectorsData.length > 0 ? {
+        symbol: sectorsData[0].symbol,
+        name: sectorsData[0].name,
+        excessReturnPct: sectorsData[0].excessReturnPct
+      } : null;
+
+      const topLaggard = sectorsData.length > 0 ? {
+        symbol: sectorsData[sectorsData.length - 1].symbol,
+        name: sectorsData[sectorsData.length - 1].name,
+        excessReturnPct: sectorsData[sectorsData.length - 1].excessReturnPct
+      } : null;
+
+      const outperformingCount = sectorsData.filter(s => s.excessReturnPct > 0).length;
+      const outperformingPct = sectorsData.length > 0 ? Math.round((outperformingCount / sectorsData.length) * 100) : 0;
+
+      const responsePayload = {
+        market,
+        marketLabel: config.marketLabel,
+        benchmark: {
+          symbol: config.benchmark.symbol,
+          name: config.benchmark.name,
+          currentPrice: Number(bLatestPrice.toFixed(2)),
+          todayChange: Number(bTodayChange.toFixed(2)),
+          todayChangePct: Number(bTodayChangePct.toFixed(2)),
+          periodReturnPct: Number(bPeriodReturnPct.toFixed(2))
+        },
+        timeframe,
+        sectors: sectorsData,
+        summary: {
+          leadingCount,
+          weakeningCount,
+          laggingCount,
+          improvingCount,
+          topLeader,
+          topLaggard,
+          outperformingPct
+        }
+      };
+
+      // Cache for 3 minutes
+      momentumCache.set(cacheKey, { data: responsePayload, expiry: Date.now() + 3 * 60 * 1000 });
+
+      return res.json(responsePayload);
+    } catch (err: any) {
+      console.warn("[SectorMomentum] Error calculating sector momentum:", err?.message || err);
+      res.status(500).json({ error: "Failed to calculate sector momentum", details: err?.message || 'Error' });
     }
   });
 
@@ -127,7 +504,7 @@ async function startServer() {
       
       await Promise.all(symbols.map(async (symbol) => {
         try {
-          const result = await yahooFinance.quote(symbol);
+          const result = await yahooFinance.quote(symbol, {}, { validateResult: false });
           if (result && result.regularMarketPrice !== undefined) {
             data[symbol] = {
               price: result.regularMarketPrice,
@@ -142,22 +519,22 @@ async function startServer() {
 
       return res.json(data);
     } catch (err: any) {
-      console.error("Market overview error:", err?.name || 'Error');
-      res.status(500).json({ error: "Failed to fetch market overview" });
+      console.warn("Market overview notice:", err?.name || 'Notice');
+      res.json({}); // Return empty object gracefully instead of 500
     }
   });
 
   app.post("/api/quote", async (req, res) => {
-    console.log("POST /api/quote accessed");
-    const symbols = req.body?.symbols;
-    if (!symbols || !Array.isArray(symbols)) return res.status(400).json({ error: "Missing or invalid symbols array" });
+    const rawSymbols = req.body?.symbols;
+    if (!rawSymbols || !Array.isArray(rawSymbols)) return res.status(400).json({ error: "Missing or invalid symbols array" });
     
     try {
       const prices: Record<string, number> = {};
+      const symbolsToFetch = Array.from(new Set(rawSymbols.map((s: string) => resolveSymbol(s))));
       
       try {
         // Try batch request first (much faster, 1 HTTP call)
-        const results = await yahooFinance.quote(symbols);
+        const results = await yahooFinance.quote(symbolsToFetch, {}, { validateResult: false });
         for (const result of results) {
            if (result && result.symbol) {
               prices[result.symbol] = result.regularMarketPrice || 0;
@@ -166,38 +543,47 @@ async function startServer() {
       } catch (batchErr: any) {
         // Fallback to individual requests if batch fails
         const results = await Promise.allSettled(
-           symbols.map(s => yahooFinance.quote(s))
+           symbolsToFetch.map((s: string) => yahooFinance.quote(s, {}, { validateResult: false }))
         );
         
         results.forEach((result, idx) => {
            if (result.status === 'fulfilled' && result.value) {
-               const sym = symbols[idx];
+               const sym = symbolsToFetch[idx];
                const val = result.value as any;
                prices[sym] = (Array.isArray(val) ? val[0]?.regularMarketPrice : val.regularMarketPrice) || 0;
            }
         });
       }
+
+      // Map back to original requested symbols so caller gets prices under original key
+      rawSymbols.forEach((s: string) => {
+        const resolved = resolveSymbol(s);
+        if (prices[resolved] !== undefined && prices[s] === undefined) {
+          prices[s] = prices[resolved];
+        }
+      });
       
       return res.json(prices);
     } catch (err: any) {
-      console.error(`Error fetching proxy quote for array:`, err?.name || 'Error');
-      res.status(500).json({ error: "Failed to fetch quote", details: err?.name || 'Error' });
+      console.warn(`[Quote] Notice: proxy quote lookup:`, err?.message || err?.name || 'Notice');
+      res.json({}); // Return empty object gracefully instead of 500
     }
   });
 
   app.get("/api/quote", async (req, res) => {
-    const symbol = req.query.symbol as string;
-    if (!symbol) return res.status(400).json({ error: "Missing symbol" });
+    const symbolParam = req.query.symbol as string;
+    if (!symbolParam) return res.status(400).json({ error: "Missing symbol" });
     
     // Support multiple symbols comma separated
-    const symbols = symbol.split(',').map(s => s.trim()).filter(s => s);
+    const rawSymbols = symbolParam.split(',').map(s => s.trim()).filter(s => s);
     
     try {
       const prices: Record<string, number> = {};
+      const symbolsToFetch = Array.from(new Set(rawSymbols.map(s => resolveSymbol(s))));
       
       try {
         // Try batch request first (much faster, 1 HTTP call)
-        const results = await yahooFinance.quote(symbols);
+        const results = await yahooFinance.quote(symbolsToFetch, {}, { validateResult: false });
         for (const result of results) {
            if (result && result.symbol) {
               prices[result.symbol] = result.regularMarketPrice || 0;
@@ -206,22 +592,30 @@ async function startServer() {
       } catch (batchErr: any) {
         // Fallback to individual requests if batch fails
         const results = await Promise.allSettled(
-           symbols.map(s => yahooFinance.quote(s))
+           symbolsToFetch.map(s => yahooFinance.quote(s, {}, { validateResult: false }))
         );
         
         results.forEach((result, idx) => {
            if (result.status === 'fulfilled' && result.value) {
-               const sym = symbols[idx];
+               const sym = symbolsToFetch[idx];
                const val = result.value as any;
                prices[sym] = (Array.isArray(val) ? val[0]?.regularMarketPrice : val.regularMarketPrice) || 0;
            }
         });
       }
+
+      // Map back to original requested symbols
+      rawSymbols.forEach(s => {
+        const resolved = resolveSymbol(s);
+        if (prices[resolved] !== undefined && prices[s] === undefined) {
+          prices[s] = prices[resolved];
+        }
+      });
       
       return res.json(prices);
     } catch (err: any) {
-      console.error(`Error fetching proxy quote for ${symbol}:`, err?.name || 'Error');
-      res.status(500).json({ error: "Failed to fetch quote", details: err?.name || 'Error' });
+      console.warn(`[Quote] Notice: proxy quote lookup for ${symbolParam}:`, err?.message || err?.name || 'Notice');
+      res.json({}); // Return empty object gracefully instead of 500
     }
   });
 
@@ -350,15 +744,25 @@ Format as a Renaissance-style quantitative screening report with a ranked stock 
     // Production mode
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    // Support dynamic client side routing
-    app.get("*all", (req, res) => {
+    // Support dynamic client side routing for Express v4
+    app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
+
+  process.on('unhandledRejection', (reason) => {
+    console.warn('Unhandled Rejection at server:', reason);
+  });
+  
+  process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception at server:', err);
+  });
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch(err => {
+  console.error("Failed to start server:", err);
+});

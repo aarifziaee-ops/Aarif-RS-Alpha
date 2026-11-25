@@ -1,6 +1,6 @@
 {
   "name": "Nifty Scanner",
-  "description": "Stock scanner for Indian markets (Nifty 500) using Yahoo Finance data. Complete browser-based calculation of EMAs and Relative Strength.",
+  "description": "Institutional market scanner, Sector Momentum (RRG) indicator, and automated sector-to-stock profit engine scanning winning breakout strategies with dynamic risk management.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

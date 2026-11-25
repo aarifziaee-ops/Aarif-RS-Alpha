@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, IChartApi, CandlestickSeries, LineSeries, HistogramSeries } from 'lightweight-charts';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { Maximize2, Minimize2, Plus, BarChart2 } from 'lucide-react';
 import { ScanResult } from '../lib/types';
 import { getChartData } from '../lib/fetchChartData';
 import { BacktestPanel } from './BacktestPanel';
@@ -20,11 +20,13 @@ interface ChartProps {
   onPrev?: () => void;
   hasNext?: boolean;
   hasPrev?: boolean;
+  onBuyStock?: (symbol: string, price?: number) => void;
+  onOpenBacktest?: (symbol: string) => void;
 }
 
 const TIMEFRAMES = ['1H', '1D', '1W', '1M'];
 
-export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', market = 'stocks', onNext, onPrev, hasNext, hasPrev }: ChartProps) {
+export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', market = 'stocks', onNext, onPrev, hasNext, hasPrev, onBuyStock, onOpenBacktest }: ChartProps) {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const rsChartContainerRef = useRef<HTMLDivElement>(null);
   const momChartContainerRef = useRef<HTMLDivElement>(null);
@@ -50,7 +52,7 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
         setChartData(res);
         setLoading(false);
       }).catch(err => {
-        console.error("Failed to load chart data:", err);
+        console.warn("[Chart] Chart data unavailable for symbol:", err?.message || err);
         setLoading(false);
       });
     } else {
@@ -318,16 +320,16 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
         </div>
       )}
       
-      <div className="absolute top-2 left-3 z-10 flex items-center gap-4">
+      <div className="absolute top-2 left-2 md:left-3 z-10 flex items-center gap-1.5 md:gap-4 max-w-[calc(100%-110px)] overflow-x-auto scrollbar-hide py-0.5">
         {isFullScreen && data && (
-           <span className="text-white font-bold uppercase tracking-wider text-sm md:text-base mr-2">{data.name} <span className="text-[#848e9c] text-xs ml-1">{data.symbol}</span></span>
+           <span className="text-white font-bold uppercase tracking-wider text-xs md:text-base mr-1 md:mr-2 truncate shrink-0">{data.name} <span className="text-[#848e9c] text-[10px] ml-1">{data.symbol}</span></span>
         )}
-        <div className="flex items-center gap-1 bg-[#1e222d] p-1 rounded hidden sm:flex">
+        <div className="flex items-center gap-0.5 md:gap-1 bg-[#1e222d] p-0.5 md:p-1 rounded shrink-0 shadow-sm border border-[#2a2e39]/50">
           {TIMEFRAMES.map(tf => (
             <button
               key={tf}
               onClick={() => setTimeframe(tf)}
-              className={`px-2 py-0.5 text-xs font-mono rounded ${
+              className={`px-1.5 md:px-2 py-0.5 text-[10px] md:text-xs font-mono rounded transition-colors ${
                 timeframe === tf 
                   ? 'bg-[#00ff9d] text-black font-bold' 
                   : 'text-[#848e9c] hover:text-white hover:bg-[#2a2e39]'
@@ -338,10 +340,10 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
           ))}
         </div>
         
-        <div className="flex items-center gap-1 bg-[#1e222d] p-1 rounded hidden sm:flex">
+        <div className="flex items-center gap-0.5 md:gap-1 bg-[#1e222d] p-0.5 md:p-1 rounded shrink-0 shadow-sm border border-[#2a2e39]/50">
           <button
             onClick={() => setView('chart')}
-            className={`px-3 py-0.5 text-xs font-mono rounded ${
+            className={`px-2 md:px-3 py-0.5 text-[10px] md:text-xs font-mono rounded transition-colors ${
               view === 'chart' ? 'bg-[#2962ff] text-white font-bold' : 'text-[#848e9c] hover:text-white hover:bg-[#2a2e39]'
             }`}
           >
@@ -349,16 +351,36 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
           </button>
           <button
             onClick={() => setView('backtest')}
-            className={`px-3 py-0.5 text-xs font-mono rounded ${
+            className={`px-2 md:px-3 py-0.5 text-[10px] md:text-xs font-mono rounded transition-colors ${
               view === 'backtest' ? 'bg-[#2962ff] text-white font-bold' : 'text-[#848e9c] hover:text-white hover:bg-[#2a2e39]'
             }`}
           >
-            Performance Backtest
+            Backtest
           </button>
+          {onOpenBacktest && data && (
+            <button
+              onClick={() => onOpenBacktest(data.symbol)}
+              className="px-2 py-0.5 text-[10px] md:text-xs font-mono rounded text-[#ffaa00] hover:text-white hover:bg-[#ffaa00]/20 hidden sm:flex items-center gap-1 transition-colors"
+              title="Open full backtester with risk management and date ranges"
+            >
+              <BarChart2 className="w-3 h-3" />
+              <span>Full Engine</span>
+            </button>
+          )}
         </div>
       </div>
 
       <div className="absolute top-2 right-3 z-10 flex items-center gap-2">
+        {onBuyStock && data && (
+          <button
+            onClick={() => onBuyStock(data.symbol, data.weeklyClose)}
+            className="px-3 py-1 bg-[#00ff9d] hover:bg-[#00e68d] text-black font-bold text-xs rounded flex items-center gap-1 shadow-md transition-all mr-1"
+            title={`Buy ${data.symbol} in Paper Portfolio`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Buy Stock</span>
+          </button>
+        )}
         {isFullScreen && (
           <div className="flex bg-[#1e222d] rounded overflow-hidden shadow-md mr-2">
             <button
@@ -405,7 +427,9 @@ export function StockChart({ data, defaultTimeframe = '1W', strategy = 'alpha', 
           <div ref={chartContainerRef} className="w-full flex-[2] min-h-[150px]" />
           
           <div className="px-3 py-1.5 border-t border-b border-[#1e222d] bg-[#0d1017]/80 flex items-center gap-4 shrink-0 shadow-inner">
-              <span className="text-[9px] font-bold text-[#d1d4dc] uppercase tracking-wider">Indicator: RS(123) vs {market === 'crypto' ? 'BTC-USD' : 'NIFTY'}</span>
+              <span className="text-[9px] font-bold text-[#d1d4dc] uppercase tracking-wider">
+                Indicator: RS(123) vs {market === 'crypto' ? 'BTC-USD' : (market === 'psx' || market === 'halal_psx' || data?.symbol?.endsWith('.KA')) ? 'PAK (PSX)' : (market === 'us' || market === 'us_stocks' || market === 'halal_us') ? 'S&P 500' : 'NIFTY'}
+              </span>
               {chartData && (
                 <>
                   <span className="text-[9px] text-[#00ff9d] font-mono">Line: {chartData.latestRs?.toFixed(4) || 'N/A'}</span>

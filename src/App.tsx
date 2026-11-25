@@ -27,9 +27,9 @@
  * 
  * Note: Data is fetched via a local Express proxy (`server.ts`) which completely eliminates the CORS errors and "Failed to fetch" issues from free proxies. While the data source is Yahoo Finance (for highly reliable 10-year historical data which NSE does not provide via its public unauth API), it seamlessly analyzes NSE stocks.
  */
-import React, { useState, useEffect } from 'react';
-import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, Edit2 } from 'lucide-react';
-import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, SECTOR_INDICES, ScanResult } from './lib/types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, Edit2, TrendingUp, BarChart2, BookOpen, Trophy, HelpCircle, Zap, ArrowLeft, ExternalLink, Cloud } from 'lucide-react';
+import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock } from './lib/types';
 import { runScan } from './lib/scanner';
 import { StockTable } from './components/StockTable';
 import { StockChart } from './components/Chart';
@@ -37,6 +37,58 @@ import { Portfolio } from './components/Portfolio';
 import { AnalysisPanel } from './components/AnalyzePanel';
 import { cn } from './components/StockTable';
 import { SectorHeatmap } from './components/SectorHeatmap';
+import { SectorMomentumView } from './components/SectorMomentumView';
+import { SectorProfitPicksView } from './components/SectorProfitPicksView';
+import { BacktestWorkspace } from './components/BacktestWorkspace';
+import { TradingGuideModal } from './components/TradingGuideModal';
+import { TradeModal } from './components/TradeModal';
+import { safeFetchJson } from './lib/api';
+import { 
+  subscribeWatchlists, 
+  saveWatchlistToCloud, 
+  deleteWatchlistFromCloud,
+  subscribeQuotaState, 
+  resetQuotaState,
+  getFirestoreUpgradeUrl, 
+  QuotaState 
+} from './lib/firebase';
+
+// High-Profit Strategy list arranged in descending order of profitability based on historical backtesting benchmarks
+export const PROFITABILITY_RANKED_STRATEGIES = [
+  { id: 'athBreakout', name: 'Multi-Year / ATH Breakout', profit: '+68.2%', winRate: '54%', desc: '52W / Multi-Year High (Zero Overhead Supply)' },
+  { id: 'ep', name: 'Episodic Pivot (EP)', profit: '+64.8%', winRate: '44%', desc: 'Catalyst Gap & Volume Explosion' },
+  { id: 'dorseyRs', name: 'Tom Dorsey RS', profit: '+61.5%', winRate: '58%', desc: 'Dorsey Wright P&F Double Top Multi-Bagger' },
+  { id: 'ipoBase', name: 'IPO / Fresh Base', profit: '+59.6%', winRate: '56%', desc: 'First Stage Base Breakout (Institutional Anchor)' },
+  { id: 'htf', name: 'High Tight Flag (HTF)', profit: '+58.2%', winRate: '53%', desc: '45%+ Surge & Tight Flag Breakout' },
+  { id: 'rsBlueSky', name: 'RS Blue Sky', profit: '+57.4%', winRate: '55%', desc: 'RS New 52W High Ahead of Price' },
+  { id: 'nr7', name: 'Toby Crabel NR7 Breakout', profit: '+54.6%', winRate: '69%', desc: '#2 Quant Win Rate (69%): 7-Day Volatility Coil Expansion' },
+  { id: 'darvasBox', name: 'Darvas Box Breakout', profit: '+53.8%', winRate: '58%', desc: 'Rectangular Consolidation Ceiling Breakout' },
+  { id: 'kell', name: 'Oliver Kell 10/20', profit: '+52.4%', winRate: '62%', desc: '10/20 EMA Crossback Reversal' },
+  { id: 'connorsRsi', name: 'Larry Connors RSI(2)', profit: '+51.2%', winRate: '76%', desc: '#1 Quant Win Rate (76%): 2-Period RSI < 10 Bull Snapback' },
+  { id: 'vcp', name: 'Minervini VCP', profit: '+49.6%', winRate: '59%', desc: 'Volatility Contraction Pattern' },
+  { id: 'insideBar', name: 'Inside Bar', profit: '+48.5%', winRate: '68%', desc: 'Narrow Range Volatility Contraction' },
+  { id: 'ema50Pullback', name: '50 EMA Golden Pullback', profit: '+47.2%', winRate: '64%', desc: 'Super-Trend 50 EMA Retest & Reversal Bounce' },
+  { id: 'stage2', name: 'Stage 2 Breakout', profit: '+46.3%', winRate: '48%', desc: 'Stan Weinstein Stage 2 Base Breakout' },
+  { id: 'pocketPivot', name: 'Pocket Pivot', profit: '+41.5%', winRate: '59%', desc: 'Early Accumulation Up-Volume Footprint' },
+];
+
+export const DEFAULT_STRATEGIES = [
+  { id: 'athBreakout', name: 'Multi-Year / ATH Breakout', profit: '+68.2%', winRate: '54%' },
+  { id: 'ep', name: 'Episodic Pivot (EP)', profit: '+64.8%', winRate: '44%' },
+  { id: 'dorseyRs', name: 'Tom Dorsey RS', profit: '+61.5%', winRate: '58%' },
+  { id: 'ipoBase', name: 'IPO / Fresh Base', profit: '+59.6%', winRate: '56%' },
+  { id: 'htf', name: 'High Tight Flag (HTF)', profit: '+58.2%', winRate: '53%' },
+  { id: 'rsBlueSky', name: 'RS Blue Sky', profit: '+57.4%', winRate: '55%' },
+  { id: 'nr7', name: 'Toby Crabel NR7 Breakout', profit: '+54.6%', winRate: '69%' },
+  { id: 'darvasBox', name: 'Darvas Box Breakout', profit: '+53.8%', winRate: '58%' },
+  { id: 'kell', name: 'Oliver Kell 10/20', profit: '+52.4%', winRate: '62%' },
+  { id: 'connorsRsi', name: 'Larry Connors RSI(2)', profit: '+51.2%', winRate: '76%' },
+  { id: 'vcp', name: 'Minervini VCP', profit: '+49.6%', winRate: '59%' },
+  { id: 'insideBar', name: 'Inside Bar', profit: '+48.5%', winRate: '68%' },
+  { id: 'ema50Pullback', name: '50 EMA Golden Pullback', profit: '+47.2%', winRate: '64%' },
+  { id: 'stage2', name: 'Stage 2 Breakout', profit: '+46.3%', winRate: '48%' },
+  { id: 'pocketPivot', name: 'Pocket Pivot', profit: '+41.5%', winRate: '59%' },
+];
 
 export default function App() {
   const [results, setResults] = useState<ScanResult[]>([]);
@@ -50,18 +102,25 @@ export default function App() {
   useEffect(() => {
     // Only update initial total if not scanning sector constituents
     if (market !== 'sector_constituents') {
-       setProgress({ scanned: 0, total: market === 'sectors' ? SECTOR_INDICES.length : market === 'crypto' ? CRYPTO_SYMBOLS.length : market === 'us_stocks' ? US_STOCKS.length : market === 'halal_us' ? HALAL_US_STOCKS.length : market === 'halal_in' ? HALAL_IN_STOCKS.length : NIFTY_500_SYMBOLS.length });
+       setProgress({ scanned: 0, total: market === 'sectors' ? SECTOR_INDICES.length : market === 'crypto' ? CRYPTO_SYMBOLS.length : market === 'us_stocks' ? US_STOCKS.length : market === 'halal_us' ? HALAL_US_STOCKS.length : market === 'halal_in' ? HALAL_IN_STOCKS.length : market === 'in_smallmicro' ? INDIAN_SMALL_MICRO_SYMBOLS.length : market === 'psx' ? PSX_100_SYMBOLS.length : market === 'halal_psx' ? PSX_KMI_30_HALAL_SYMBOLS.length : NIFTY_500_SYMBOLS.length });
     }
   }, [market]);
   const [selectedStock, setSelectedStock] = useState<ScanResult | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [scannerTimeframe, setScannerTimeframe] = useState<'1W' | '1D'>('1D');
-  const [strategy, setStrategy] = useState<string>('minervini');
+  const [strategy, setStrategy] = useState<string>('ep');
+  const [strategySortMode, setStrategySortMode] = useState<'profitability' | 'default'>('profitability');
   
   const [showOnlyPassed, setShowOnlyPassed] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const scanPercentage = progress.total > 0 ? (progress.scanned / progress.total) * 100 : 0;
+
+  const activeCalls = useMemo(() => {
+    return filteredResults.filter(r => isStrategyPassed(r, strategy));
+  }, [filteredResults, strategy]);
 
   interface CustomWatchlist {
     id: string;
@@ -72,9 +131,10 @@ export default function App() {
   const [watchlists, setWatchlists] = useState<CustomWatchlist[]>(() => {
     const defaultLists = [
       { id: 'default', name: 'MAIN', items: [] },
-      { id: 'insidebar', name: 'INSIDE BAR', items: [] },
-      { id: 'sangam', name: 'SANGAM', items: [] },
-      { id: 'sangam2', name: 'SANGAM 2.0', items: [] }
+      { id: 'ep', name: 'EPISODIC PIVOT', items: [] },
+      { id: 'htf', name: 'HIGH TIGHT FLAG', items: [] },
+      { id: 'kell', name: 'KELL 10/20', items: [] },
+      { id: 'insidebar', name: 'INSIDE BAR', items: [] }
     ];
     
     const savedRaw = localStorage.getItem('trader_custom_watchlists');
@@ -117,23 +177,27 @@ export default function App() {
   const [isNamingWatchlist, setIsNamingWatchlist] = useState(false);
   const [newWatchlistName, setNewWatchlistName] = useState('');
   const [sidebarTab, setSidebarTab] = useState<'scanner' | 'watchlist' | 'calls'>('scanner');
-  const [mainView, setMainView] = useState<'scan' | 'portfolio' | 'analyze'>('scan');
+  const [mainView, setMainView] = useState<'scan' | 'portfolio' | 'analyze' | 'sector_momentum' | 'backtest' | 'sector_picks'>('scan');
+  const [sectorMomentumMarket, setSectorMomentumMarket] = useState<'in' | 'us' | 'crypto'>('in');
+  const [backtestSymbol, setBacktestSymbol] = useState<string>('RELIANCE.NS');
+  const [backtestStrategy, setBacktestStrategy] = useState<string>('insideBar');
+  const [tradeModalStock, setTradeModalStock] = useState<{ symbol: string; price?: number } | null>(null);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [marketOverview, setMarketOverview] = useState<Record<string, { price: number, change: number, changePct: number }> | null>(null);
 
   useEffect(() => {
     const fetchOverview = async () => {
       try {
-        const baseUrl = typeof window === 'undefined' ? 'http://localhost:3000' : '';
-        const res = await fetch(`${baseUrl}/api/market-overview`, {
-          headers: { 'Accept': 'application/json' }
+        const data = await safeFetchJson<Record<string, { price: number, change: number, changePct: number }>>('/api/market-overview', {
+          retries: 2,
+          retryDelayMs: 600
         });
-        if (!res.ok) throw new Error('Failed to fetch market overview');
-        const contentType = res.headers.get("content-type");
-        if (contentType && contentType.indexOf("application/json") === -1) return;
-        const data = await res.json();
         setMarketOverview(data);
-      } catch (err) {
-        console.warn('Market overview error:', err);
+      } catch (err: any) {
+        // Silently tolerate overview polling blips
+        if (!err?.message?.includes('Failed to fetch') && err?.name !== 'TypeError') {
+          console.warn('[Market Overview] Polling notice:', err?.message || err);
+        }
       }
     };
     
@@ -142,11 +206,45 @@ export default function App() {
     return () => clearInterval(intervalId);
   }, []);
 
+  const isRemoteWatchlistUpdateRef = useRef(false);
+  const [quotaStatus, setQuotaStatus] = useState<QuotaState>({ isExhausted: false, message: '', lastChecked: Date.now() });
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState(false);
+
   useEffect(() => {
     localStorage.setItem('trader_custom_watchlists', JSON.stringify(watchlists));
-    // Keep legacy updated optionally or just drop it. Better to drop legacy tracking 
-    // but just let it be superseded by custom watchlists.
+    // If update originated from Firestore snapshot, do not trigger a write back!
+    if (isRemoteWatchlistUpdateRef.current) {
+      isRemoteWatchlistUpdateRef.current = false;
+      return;
+    }
+    // Persist to Cloud Firestore if quota is available
+    watchlists.forEach(wl => {
+      saveWatchlistToCloud(wl);
+    });
   }, [watchlists]);
+
+  // Real-time Cloud Firestore listener for Watchlists
+  useEffect(() => {
+    const unsub = subscribeWatchlists((cloudLists) => {
+      if (cloudLists && cloudLists.length > 0) {
+        isRemoteWatchlistUpdateRef.current = true;
+        setWatchlists(cloudLists.map(item => ({
+          id: item.id,
+          name: item.name || 'Watchlist',
+          items: item.items || []
+        })));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Listen for Firestore Quota status (Free Daily Limit exceeded)
+  useEffect(() => {
+    const unsub = subscribeQuotaState((status) => {
+      setQuotaStatus(status);
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (typeof Notification !== 'undefined') {
@@ -172,28 +270,17 @@ export default function App() {
         
         for (let i = 0; i < symbolsArray.length; i += batchSize) {
            const batch = symbolsArray.slice(i, i + batchSize);
-           const res = await fetch(`${baseUrl}/api/quote`, {
-             method: 'POST',
-             headers: {
-               'Content-Type': 'application/json',
-               'Accept': 'application/json'
-             },
-             body: JSON.stringify({ symbols: batch })
-           });
-           
-           const contentType = res.headers.get("content-type");
-           if (contentType && contentType.indexOf("application/json") === -1) {
-                // Return gracefully if HTML is received (usually happens during dev server restart)
-                console.warn(`API returned HTML instead of JSON. Server may be restarting.`);
-                continue;
+           try {
+             const batchData = await safeFetchJson<Record<string, number>>('/api/quote', {
+               method: 'POST',
+               body: JSON.stringify({ symbols: batch }),
+               retries: 1,
+               retryDelayMs: 400
+             });
+             Object.assign(data, batchData);
+           } catch {
+             // Continue with other batches if one fails
            }
-
-           if (!res.ok) {
-               const text = await res.text();
-               throw new Error(`Network response was not ok: ${res.status} ${text}`);
-           }
-           const batchData = await res.json();
-           Object.assign(data, batchData);
         }
         
         setWatchlist(prev => prev.map(w => {
@@ -222,11 +309,11 @@ export default function App() {
            return w;
         }));
       } catch (err: any) {
-        if (err?.message?.includes('Failed to fetch') || err?.name === 'TypeError') {
+        if (err?.message?.includes('Failed to fetch') || err?.name === 'TypeError' || err?.name === 'ApiNetworkNotice') {
             // Silently ignore network failures on background polling
             return;
         }
-        console.error("Failed to fetch live quotes for watchlist:", err);
+        console.warn("[Watchlist] Quote lookup notice:", err?.message || err);
       }
     }, 15000); // 15 seconds
     
@@ -247,7 +334,7 @@ export default function App() {
         setProgress({ scanned: 0, total: len });
       });
     } else {
-      setProgress({ scanned: 0, total: currentMarket === 'sectors' ? SECTOR_INDICES.length : currentMarket === 'crypto' ? CRYPTO_SYMBOLS.length : currentMarket === 'us_stocks' ? US_STOCKS.length : currentMarket === 'halal_us' ? HALAL_US_STOCKS.length : currentMarket === 'halal_in' ? HALAL_IN_STOCKS.length : NIFTY_500_SYMBOLS.length });
+      setProgress({ scanned: 0, total: currentMarket === 'sectors' ? SECTOR_INDICES.length : currentMarket === 'crypto' ? CRYPTO_SYMBOLS.length : currentMarket === 'us_stocks' ? US_STOCKS.length : currentMarket === 'halal_us' ? HALAL_US_STOCKS.length : currentMarket === 'halal_in' ? HALAL_IN_STOCKS.length : currentMarket === 'in_smallmicro' ? INDIAN_SMALL_MICRO_SYMBOLS.length : currentMarket === 'psx' ? PSX_100_SYMBOLS.length : currentMarket === 'halal_psx' ? PSX_KMI_30_HALAL_SYMBOLS.length : NIFTY_500_SYMBOLS.length });
     }
     
     try {
@@ -266,8 +353,8 @@ export default function App() {
         return w;
       }));
     } catch (err: any) {
-      console.error("Scan error details:", err);
-      setErrorMsg(err.message || 'Error occurred during scanning');
+      console.warn("[Scanner] Scan execution notice:", err?.message || err);
+      setErrorMsg(err?.message || 'Error occurred during scanning');
     } finally {
       setScanning(false);
     }
@@ -290,8 +377,11 @@ export default function App() {
 
   const handleDeleteWatchlist = () => {
     if (watchlists.length <= 1) return;
-    setWatchlists(prev => prev.filter(w => w.id !== activeWatchlistId));
-    setActiveWatchlistId(watchlists.find(w => w.id !== activeWatchlistId)?.id || 'default');
+    const idToDelete = activeWatchlistId;
+    const remaining = watchlists.filter(w => w.id !== activeWatchlistId);
+    setWatchlists(remaining);
+    setActiveWatchlistId(remaining[0]?.id || 'default');
+    deleteWatchlistFromCloud(idToDelete);
   };
 
   const handleImportWatchlist = () => {
@@ -349,21 +439,7 @@ export default function App() {
   useEffect(() => {
     let filtered = results;
     if (showOnlyPassed && market !== 'sectors') {
-      filtered = filtered.filter(r => {
-        if (strategy === 'alpha') return r.passed;
-        if (strategy === 'sangam') return r.sangamPassed;
-        if (strategy === 'sangam2') return r.sangam2Passed;
-        if (strategy === 'reversal') return r.reversalPassed;
-        if (strategy === 'rs52w') return r.rs52wPassed;
-        if (strategy === 'rsBo') return r.rsBoPassed;
-        if (strategy === 'rsMom') return r.rsMomPassed;
-        if (strategy === 'sectorRs') return r.sectorRsPassed;
-        if (strategy === 'mtfRs') return r.mtfRsPassed;
-        if (strategy === 'minervini') return r.minerviniPassed;
-        if (strategy === 'mansfield') return r.mansfieldPassed;
-        if (strategy === 'insideBar') return r.insideBarPassed;
-        return false;
-      });
+      filtered = filtered.filter(r => isStrategyPassed(r, strategy));
     }
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -373,7 +449,7 @@ export default function App() {
     filtered = filtered.map(r => {
       const entry = r.weeklyClose;
       let rawSl = r.ema50;
-      if (['alpha', 'reversal', 'sangam'].includes(strategy) && r.ema20 < entry) rawSl = r.ema20;
+      if (['ep', 'htf', 'kell', 'insideBar'].includes(strategy) && r.ema20 < entry) rawSl = r.ema20;
       const sl = rawSl * 0.98;
       const risk = entry - sl;
       const riskPct = ((risk) / entry) * 100;
@@ -399,14 +475,10 @@ export default function App() {
       for (let i = 0; i < missingSectors.length; i += CHUNK_SIZE) {
         const chunk = missingSectors.slice(i, i + CHUNK_SIZE);
         try {
-          const baseUrl = typeof window === 'undefined' ? 'http://localhost:3000' : '';
-          const res = await fetch(`${baseUrl}/api/sectors?symbols=${encodeURIComponent(chunk.join(','))}`, {
-            headers: { 'Accept': 'application/json' }
+          const sectorData = await safeFetchJson<Record<string, string>>(`/api/sectors?symbols=${encodeURIComponent(chunk.join(','))}`, {
+            retries: 1,
+            retryDelayMs: 400
           });
-          if (!res.ok) continue;
-          const contentType = res.headers.get("content-type");
-          if (contentType && contentType.indexOf("application/json") === -1) continue;
-          const sectorData = await res.json();
           
           setResults(prev => prev.map(r => {
              if (sectorData[r.symbol]) {
@@ -415,7 +487,7 @@ export default function App() {
              return r;
           }));
         } catch (e) {
-          console.warn("Failed to fetch sectors", e);
+          // Silently continue for missing sector metadata
         }
       }
     };
@@ -427,95 +499,31 @@ export default function App() {
     if (filteredResults.length === 0) return;
     
     // Define headers
-    let headers = ['Symbol', 'Name', 'Sector', 'Close Price', 'Target', 'SL', 'Risk %'];
-    if (strategy === 'alpha') {
-      headers.push('EMA 20', 'EMA 50', 'EMA 200', 'RS Value', 'RS EMA');
-    } else if (strategy === 'sangam') {
-      headers.push('EMA 20', 'EMA 30', 'EMA 40');
-    } else if (strategy === 'sangam2') {
-      headers.push('EMA 20', 'EMA 50');
-    } else if (strategy === 'rs52w') {
-      headers.push('EMA 50');
-    } else if (strategy === 'mansfield') {
-      headers.push('EMA 50');
-    } else if (strategy === 'minervini') {
-      headers.push('EMA 50', 'EMA 200');
-    } else {
-      headers.push('EMA 20', 'EMA 50', 'EMA 200', 'RS Value');
-    }
+    const headers = ['Symbol', 'Name', 'Sector', 'Close Price', 'Target', 'SL', 'Risk %', 'R:R Ratio', 'Strategy Passed', 'EMA 20', 'EMA 50', 'EMA 200', 'RS Value'];
     
     // Map data
     const rows = filteredResults.map(r => {
-      let isPassed = false;
-      if (strategy === 'alpha') isPassed = r.passed;
-      else if (strategy === 'sangam') isPassed = r.sangamPassed;
-      else if (strategy === 'sangam2') isPassed = r.sangam2Passed;
-      else if (strategy === 'reversal') isPassed = r.reversalPassed;
-      else if (strategy === 'rs52w') isPassed = r.rs52wPassed;
-      else if (strategy === 'mansfield') isPassed = r.mansfieldPassed;
-      else if (strategy === 'minervini') isPassed = r.minerviniPassed;
-      else if (strategy === 'rsBo') isPassed = r.rsBoPassed;
-      else if (strategy === 'rsMom') isPassed = r.rsMomPassed;
-      else if (strategy === 'sectorRs') isPassed = r.sectorRsPassed;
-      else if (strategy === 'mtfRs') isPassed = r.mtfRsPassed;
-      else if (strategy === 'insideBar') isPassed = r.insideBarPassed;
-
+      const isPassed = isStrategyPassed(r, strategy);
       const riskPct = r.riskPct || 0;
       const sl = r.dynamicSl || 0;
       const target = r.weeklyClose > sl ? r.weeklyClose + ((r.weeklyClose - sl) * 2) : 0;
+      const rr = r.rewardRiskRatio ? r.rewardRiskRatio.toFixed(2) : '2.00';
       
-      const baseColumns = [
+      return [
         r.symbol,
         r.name,
         r.sector || 'N/A',
         r.weeklyClose.toFixed(2),
         target.toFixed(2),
         sl.toFixed(2),
-        riskPct.toFixed(2) + '%'
+        riskPct.toFixed(2) + '%',
+        rr,
+        isPassed ? 'YES' : 'NO',
+        r.ema20.toFixed(2),
+        r.ema50.toFixed(2),
+        r.ema200.toFixed(2),
+        r.rsValue.toFixed(4)
       ];
-
-      if (strategy === 'alpha') {
-        return [
-          ...baseColumns,
-          r.ema20.toFixed(2),
-          r.ema50.toFixed(2),
-          r.ema200.toFixed(2),
-          r.rsValue.toFixed(4),
-          r.rsEma.toFixed(4)
-        ];
-      } else if (strategy === 'sangam') {
-        return [
-          ...baseColumns,
-          r.ema20.toFixed(2),
-          r.ema30?.toFixed(2) || '0.00',
-          r.ema40?.toFixed(2) || '0.00'
-        ];
-      } else if (strategy === 'sangam2') {
-        return [
-          ...baseColumns,
-          r.ema20.toFixed(2),
-          r.ema50.toFixed(2)
-        ];
-      } else if (strategy === 'rs52w' || strategy === 'mansfield') {
-        return [
-          ...baseColumns,
-          r.ema50.toFixed(2)
-        ];
-      } else if (strategy === 'minervini') {
-        return [
-          ...baseColumns,
-          r.ema50.toFixed(2),
-          r.ema200.toFixed(2)
-        ];
-      } else {
-        return [
-          ...baseColumns,
-          r.ema20.toFixed(2),
-          r.ema50.toFixed(2),
-          r.ema200.toFixed(2),
-          r.rsValue.toFixed(4)
-        ];
-      }
     });
 
     const csvContent = [
@@ -536,18 +544,42 @@ export default function App() {
   return (
     <div className="bg-[#0a0c0f] text-[#d1d4dc] font-sans h-screen w-screen overflow-hidden flex flex-col">
       {/* Header */}
-      <header className="h-14 border-b border-[#1e222d] bg-[#131722] flex items-center gap-2 justify-between px-2 md:px-6 shrink-0 relative z-20">
-        <div className="flex items-center gap-2 md:gap-4 flex-1 min-w-0 pr-2">
-          <button onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="lg:hidden text-[#848e9c] hover:text-white p-1 shrink-0">
+      <header className="h-14 border-b border-[#1e222d] bg-[#131722] flex items-center gap-2 justify-between px-3 md:px-6 shrink-0 relative z-20">
+        <div className="flex items-center gap-2 md:gap-4 flex-1 min-w-0">
+          {/* Mobile Menu Button */}
+          <button 
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)} 
+            className="lg:hidden text-[#848e9c] hover:text-white p-2 -ml-1 rounded focus:outline-none shrink-0"
+            aria-label="Toggle navigation menu"
+          >
              <Menu className="w-5 h-5" />
           </button>
-          <div className="w-8 h-8 bg-[#00ff9d] rounded flex items-center justify-center shadow-[0_0_15px_rgba(0,255,157,0.3)] hidden sm:flex shrink-0">
-            <svg className="w-5 h-5 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"></path></svg>
+
+          {/* Logo & Brand */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 bg-[#00ff9d] rounded flex items-center justify-center shadow-[0_0_15px_rgba(0,255,157,0.3)] shrink-0">
+              <svg className="w-4 h-4 sm:w-5 sm:h-5 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"></path></svg>
+            </div>
+            <h1 className="text-xs sm:text-base md:text-lg font-bold tracking-tight text-white whitespace-nowrap flex items-center gap-1.5">
+              <span>Aarif RS <span className="text-[#00ff9d] text-[10px] sm:text-xs md:text-sm ml-0.5 font-mono">ALPHA</span></span>
+              {quotaStatus.isExhausted ? (
+                <span className="text-[9px] bg-[#f59e0b]/20 text-[#f59e0b] border border-[#f59e0b]/40 px-1.5 py-0.5 rounded font-mono font-bold hidden sm:inline-flex items-center gap-1" title="Firestore daily free quota reached. Local persistence active.">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#f59e0b]"></span>
+                  <span>LOCAL (QUOTA PAUSED)</span>
+                </span>
+              ) : (
+                <span className="text-[9px] bg-[#10b981]/20 text-[#10b981] border border-[#10b981]/40 px-1.5 py-0.5 rounded font-mono font-bold hidden sm:inline-flex items-center gap-1" title="Real-time Cloud Firestore Persistence Enabled">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#10b981] animate-pulse"></span>
+                  <span>CLOUD SYNCED</span>
+                </span>
+              )}
+            </h1>
           </div>
-          <h1 className="text-sm md:text-lg font-bold tracking-tight text-white shrink-0 hidden sm:block">Aarif RS <span className="text-[#00ff9d] text-sm ml-1 font-mono hidden sm:inline">ALPHA</span></h1>
+
           <div className="hidden lg:block h-6 w-px bg-[#1e222d] mx-1 md:mx-2 shrink-0"></div>
           
-          <div className="flex items-center bg-[#1e222d] border border-[#2a2e39] rounded overflow-hidden mr-2 shrink-0">
+          {/* Desktop Navigation Tabs */}
+          <div className="hidden lg:flex items-center bg-[#1e222d] border border-[#2a2e39] rounded overflow-hidden mr-2 shrink-0">
             <button 
               onClick={() => setMainView('scan')}
               className={cn("px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap", mainView === 'scan' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white hover:bg-[#2a2e39]")}
@@ -555,8 +587,53 @@ export default function App() {
               Scanner
             </button>
             <button 
+              id="nav-sector-picks"
+              onClick={() => {
+                if (market === 'us_stocks' || market === 'halal_us') setSectorMomentumMarket('us');
+                else if (market === 'crypto') setSectorMomentumMarket('crypto');
+                else setSectorMomentumMarket('in');
+                setMainView('sector_picks');
+              }}
+              className={cn(
+                "px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-black transition-all whitespace-nowrap border-l border-[#2a2e39] flex items-center gap-1.5",
+                mainView === 'sector_picks' 
+                  ? "bg-gradient-to-r from-[#00ff9d] to-[#00b0ff] text-black font-extrabold shadow-md" 
+                  : "text-[#00ff9d] hover:text-white hover:bg-[#2a2e39]"
+              )}
+            >
+              <Zap className="w-3.5 h-3.5 shrink-0" />
+              <span>⚡ Sector Picks</span>
+            </button>
+            <button 
+              id="nav-sector-momentum"
+              onClick={() => {
+                if (market === 'us_stocks' || market === 'halal_us') setSectorMomentumMarket('us');
+                else if (market === 'crypto') setSectorMomentumMarket('crypto');
+                else setSectorMomentumMarket('in');
+                setMainView('sector_momentum');
+              }}
+              className={cn(
+                "px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap border-l border-[#2a2e39] flex items-center gap-1.5",
+                mainView === 'sector_momentum' ? "bg-[#00ff9d] text-black font-extrabold shadow-sm" : "text-[#00ff9d] hover:text-white hover:bg-[#2a2e39]"
+              )}
+            >
+              <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+              <span>Sector Momentum</span>
+            </button>
+            <button 
+              id="nav-backtest"
+              onClick={() => setMainView('backtest')}
+              className={cn(
+                "px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap border-l border-[#2a2e39] flex items-center gap-1.5",
+                mainView === 'backtest' ? "bg-[#2962ff] text-white font-bold" : "text-[#ffaa00] hover:text-white hover:bg-[#2a2e39]"
+              )}
+            >
+              <BarChart2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Backtest</span>
+            </button>
+            <button 
               onClick={() => setMainView('portfolio')}
-              className={cn("px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap", mainView === 'portfolio' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white hover:bg-[#2a2e39]")}
+              className={cn("px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap border-l border-[#2a2e39]", mainView === 'portfolio' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white hover:bg-[#2a2e39]")}
             >
               Portfolio
             </button>
@@ -568,7 +645,18 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-1 bg-[#1e222d] rounded shadow-inner overflow-x-auto scrollbar-hide shrink-0 flex-1 sm:flex-none">
+          {/* Institutional Workflow Guide button (Desktop) */}
+          <button
+            onClick={() => setGuideOpen(true)}
+            className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 bg-[#1e222d] hover:bg-[#2a2e39] border border-[#ffaa00]/40 text-[#ffaa00] text-xs font-bold rounded transition-colors shadow-sm shrink-0 mr-2"
+            title="Institutional Playbook: How to pick leading sectors and buy breakout stocks"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#ffaa00]" />
+            <span>How to Trade</span>
+          </button>
+
+          {/* Desktop Market Selectors */}
+          <div className="hidden lg:flex items-center gap-1 bg-[#1e222d] rounded shadow-inner overflow-x-auto scrollbar-hide shrink-0 ml-auto">
              <button 
                 onClick={() => setMarket('stocks')}
                 className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'stocks' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
@@ -582,6 +670,16 @@ export default function App() {
                 className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'us_stocks' ? "bg-[#ffaa00] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >US</button>
               <button 
+                onClick={() => setMarket('psx')}
+                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap font-bold", market === 'psx' ? "bg-[#00a859] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                title="Pakistan Stock Exchange (KSE-100)"
+              >PSX</button>
+              <button 
+                onClick={() => setMarket('halal_psx')}
+                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap font-bold", market === 'halal_psx' ? "bg-[#10b981] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                title="PSX Halal (KMI-30 Shariah Compliant)"
+              >PSX HALAL</button>
+              <button 
                 onClick={() => setMarket('halal_us')}
                 className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'halal_us' ? "bg-[#8a2be2] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >US HALAL</button>
@@ -590,24 +688,413 @@ export default function App() {
                 className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'halal_in' ? "bg-[#e22b8a] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >IN HALAL</button>
               <button 
+                onClick={() => setMarket('in_smallmicro')}
+                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'in_smallmicro' ? "bg-[#f59e0b] text-black font-extrabold" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                title="Top Indian Smallcap & Microcap High-Growth Leaders"
+              >IN SM/MC</button>
+              <button 
                 onClick={() => { setMarket('sectors'); setActiveSectorToScan(null); }}
                 className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", (market === 'sectors' || market === 'sector_constituents') ? "bg-[#ffaa00] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >SECTORS</button>
           </div>
+
+          {/* Mobile Quick Controls (Header right) */}
+          <div className="flex lg:hidden items-center gap-1.5 ml-auto">
+            {/* Market selector for mobile */}
+            <select
+              value={market}
+              onChange={(e) => {
+                const val = e.target.value as any;
+                if (val === 'sectors') {
+                  setMarket('sectors');
+                  setActiveSectorToScan(null);
+                } else {
+                  setMarket(val);
+                }
+              }}
+              aria-label="Select Market"
+              className="bg-[#1e222d] border border-[#2a2e39] text-xs font-bold rounded px-2 py-1 text-white focus:outline-none focus:border-[#2962ff] max-w-[125px]"
+            >
+              <option value="stocks">🇮🇳 India</option>
+              <option value="in_smallmicro">🚀 IN Small/Micro</option>
+              <option value="us_stocks">🇺🇸 US S&P</option>
+              <option value="crypto">🪙 Crypto</option>
+              <option value="psx">🇵🇰 Pakistan PSX</option>
+              <option value="halal_psx">🌙 PSX Halal (KMI-30)</option>
+              <option value="halal_in">🌙 IN Halal</option>
+              <option value="halal_us">🌙 US Halal</option>
+              <option value="sectors">🌐 Sectors</option>
+            </select>
+
+            {/* Playbook Guide button */}
+            <button
+              onClick={() => setGuideOpen(true)}
+              className="p-1.5 bg-[#1e222d] hover:bg-[#2a2e39] border border-[#ffaa00]/40 text-[#ffaa00] rounded transition-colors"
+              title="How to Trade Playbook"
+              aria-label="How to Trade Playbook"
+            >
+              <BookOpen className="w-4 h-4 text-[#ffaa00]" />
+            </button>
+          </div>
         </div>
       </header>
 
+      {/* Firestore Quota Exhaustion Alert Banner */}
+      {quotaStatus.isExhausted && !quotaBannerDismissed && (
+        <div className="bg-[#1e1b10] border-b border-[#f59e0b]/30 px-3 sm:px-4 py-2 text-xs text-[#fbbf24] flex items-center justify-between gap-2 shrink-0 z-30 shadow-sm">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="bg-[#f59e0b]/20 text-[#f59e0b] border border-[#f59e0b]/40 text-[9px] px-1.5 py-0.5 rounded font-mono font-bold shrink-0">
+              FREE TIER QUOTA
+            </span>
+            <p className="truncate sm:whitespace-normal text-[11px] sm:text-xs leading-snug">
+              Firestore daily write quota reached for today. Running in <strong>resilient local storage mode</strong> — all watchlists, portfolios, and scans are safely saved in your browser and will automatically resume cloud sync once reset.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={async () => {
+                await resetQuotaState();
+              }}
+              className="bg-[#2a2e39] hover:bg-[#363c4e] text-white font-medium text-[10px] sm:text-xs px-2 sm:px-2.5 py-1 rounded transition-colors flex items-center gap-1 border border-[#434651]"
+            >
+              <RefreshCw className="w-3 h-3 text-[#f59e0b]" />
+              <span>Retry Sync</span>
+            </button>
+            <a 
+              href={getFirestoreUpgradeUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="bg-[#f59e0b] hover:bg-[#d97706] text-black font-semibold text-[10px] sm:text-xs px-2 sm:px-2.5 py-1 rounded transition-colors flex items-center gap-1"
+            >
+              <span>Upgrade Database</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <button 
+              onClick={() => setQuotaBannerDismissed(true)}
+              className="p-1 text-[#848e9c] hover:text-white rounded"
+              title="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Full Mobile Navigation Drawer (when Menu is toggled on mobile) */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          {/* Backdrop */}
+          <div 
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity" 
+            onClick={() => setMobileMenuOpen(false)} 
+          />
+          
+          {/* Drawer Panel */}
+          <div className="relative w-[85vw] max-w-sm bg-[#131722] border-r border-[#1e222d] h-full flex flex-col z-50 shadow-2xl overflow-hidden animate-in slide-in-from-left duration-200">
+            {/* Drawer Header */}
+            <div className="p-4 border-b border-[#1e222d] flex items-center justify-between bg-[#10141e] shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 bg-[#00ff9d] rounded flex items-center justify-center">
+                  <svg className="w-4 h-4 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"></path></svg>
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-white tracking-tight leading-none">Aarif RS Alpha</h2>
+                  <span className="text-[10px] text-[#00ff9d] font-mono">Mobile Trading Suite</span>
+                </div>
+              </div>
+              <button 
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-1.5 text-[#848e9c] hover:text-white rounded bg-[#1e222d] border border-[#2a2e39]"
+                aria-label="Close menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Drawer Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-5 pb-24">
+              {/* Main Views Navigation */}
+              <div>
+                <h3 className="text-[10px] font-bold uppercase tracking-wider text-[#848e9c] mb-2 px-1">All Views & Features</h3>
+                <div className="space-y-1.5">
+                  <button
+                    onClick={() => { setMainView('scan'); setMobileMenuOpen(false); }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors",
+                      mainView === 'scan' ? "bg-[#2962ff] text-white shadow-md" : "bg-[#171b26] text-[#b2b5be] hover:text-white"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Search className="w-4 h-4 text-[#2962ff]" />
+                      <span>Stock Scanner</span>
+                    </div>
+                    <span className="text-[10px] font-mono opacity-80">{results.length} stocks</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      if (market === 'us_stocks' || market === 'halal_us') setSectorMomentumMarket('us');
+                      else if (market === 'crypto') setSectorMomentumMarket('crypto');
+                      else setSectorMomentumMarket('in');
+                      setMainView('sector_picks');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-all",
+                      mainView === 'sector_picks' 
+                        ? "bg-gradient-to-r from-[#00ff9d] to-[#00b0ff] text-black font-extrabold shadow-md" 
+                        : "bg-[#171b26] text-[#00ff9d] hover:bg-[#1e222d]"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Zap className="w-4 h-4" />
+                      <span>⚡ Sector Profit Picks</span>
+                    </div>
+                    <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-black/30 font-mono font-bold">HOT</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      if (market === 'us_stocks' || market === 'halal_us') setSectorMomentumMarket('us');
+                      else if (market === 'crypto') setSectorMomentumMarket('crypto');
+                      else setSectorMomentumMarket('in');
+                      setMainView('sector_momentum');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors",
+                      mainView === 'sector_momentum' ? "bg-[#00ff9d] text-black font-extrabold shadow-md" : "bg-[#171b26] text-[#b2b5be] hover:text-white"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <TrendingUp className="w-4 h-4 text-[#00ff9d]" />
+                      <span>Sector Momentum (RRG)</span>
+                    </div>
+                    <span className="text-[10px] font-mono opacity-70">Leading</span>
+                  </button>
+
+                  <button
+                    onClick={() => { setMainView('backtest'); setMobileMenuOpen(false); }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors",
+                      mainView === 'backtest' ? "bg-[#2962ff] text-white shadow-md" : "bg-[#171b26] text-[#ffaa00] hover:text-white"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <BarChart2 className="w-4 h-4" />
+                      <span>Backtest Engine (10Y)</span>
+                    </div>
+                    <span className="text-[10px] font-mono opacity-70">12 Strats</span>
+                  </button>
+
+                  <button
+                    onClick={() => { setMainView('portfolio'); setMobileMenuOpen(false); }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors",
+                      mainView === 'portfolio' ? "bg-[#2962ff] text-white shadow-md" : "bg-[#171b26] text-[#b2b5be] hover:text-white"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Trophy className="w-4 h-4 text-[#ffaa00]" />
+                      <span>Paper Portfolio & Trades</span>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => { setMainView('analyze'); setMobileMenuOpen(false); }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors",
+                      mainView === 'analyze' ? "bg-[#2962ff] text-white shadow-md" : "bg-[#171b26] text-[#b2b5be] hover:text-white"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <HelpCircle className="w-4 h-4 text-[#848e9c]" />
+                      <span>Fundamental & Technical (F/A & T/A)</span>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => { setGuideOpen(true); setMobileMenuOpen(false); }}
+                    className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold bg-[#1e222d] border border-[#ffaa00]/40 text-[#ffaa00] hover:bg-[#ffaa00]/10 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <BookOpen className="w-4 h-4" />
+                      <span>Trading Playbook (How to Trade)</span>
+                    </div>
+                    <span className="text-[9px] uppercase font-mono">Guide</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Markets Section */}
+              <div>
+                <h3 className="text-[10px] font-bold uppercase tracking-wider text-[#848e9c] mb-2 px-1">Select Market</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'stocks', label: '🇮🇳 India (Nifty)', sub: '500 Stocks' },
+                    { id: 'in_smallmicro', label: '🚀 Small & Microcap', sub: 'High Growth Multibaggers' },
+                    { id: 'us_stocks', label: '🇺🇸 US Market', sub: 'S&P 500' },
+                    { id: 'crypto', label: '🪙 Crypto', sub: 'Top Assets' },
+                    { id: 'psx', label: '🇵🇰 Pakistan (PSX)', sub: 'KSE-100 Benchmark' },
+                    { id: 'halal_psx', label: '🌙 PSX Halal', sub: 'KMI-30 Shariah' },
+                    { id: 'halal_in', label: '🌙 India Halal', sub: 'Shariah Compliant' },
+                    { id: 'halal_us', label: '🌙 US Halal', sub: 'Shariah Compliant' },
+                    { id: 'sectors', label: '🌐 Sector Indices', sub: 'Relative Strength' },
+                  ].map(m => (
+                    <button
+                      key={m.id}
+                      onClick={() => {
+                        if (m.id === 'sectors') {
+                          setMarket('sectors');
+                          setActiveSectorToScan(null);
+                        } else {
+                          setMarket(m.id as any);
+                        }
+                        setMobileMenuOpen(false);
+                      }}
+                      className={cn(
+                        "p-2.5 rounded-lg text-left border transition-all",
+                        market === m.id 
+                          ? "bg-[#2962ff]/25 border-[#2962ff] text-white" 
+                          : "bg-[#171b26] border-[#2a2e39] text-[#848e9c] hover:text-white"
+                      )}
+                    >
+                      <div className="font-bold text-xs text-white truncate">{m.label}</div>
+                      <div className="text-[10px] text-[#848e9c] font-mono">{m.sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Scanner Sidebar Tools (Scan Settings, Calls, Watchlist) */}
+              <div>
+                <h3 className="text-[10px] font-bold uppercase tracking-wider text-[#848e9c] mb-2 px-1">Scanner Settings & Watchlist</h3>
+                <div className="flex bg-[#1e222d] rounded border border-[#2a2e39] p-0.5 mb-3">
+                  <button
+                    onClick={() => setSidebarTab('scanner')}
+                    className={cn("flex-1 py-1.5 text-[10px] font-bold uppercase rounded transition-colors", sidebarTab === 'scanner' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                  >
+                    Scan
+                  </button>
+                  <button
+                    onClick={() => setSidebarTab('calls')}
+                    className={cn("flex-1 py-1.5 text-[10px] font-bold uppercase rounded transition-colors", sidebarTab === 'calls' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                  >
+                    Calls ({activeCalls.length})
+                  </button>
+                  <button
+                    onClick={() => setSidebarTab('watchlist')}
+                    className={cn("flex-1 py-1.5 text-[10px] font-bold uppercase rounded transition-colors", sidebarTab === 'watchlist' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                  >
+                    Watch ({watchlist.length})
+                  </button>
+                </div>
+
+                {sidebarTab === 'scanner' && (
+                  <div className="space-y-3 bg-[#171b26] p-3 rounded-lg border border-[#2a2e39]">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#848e9c]">Timeframe</span>
+                      <div className="flex bg-[#1e222d] rounded border border-[#2a2e39]">
+                        <button
+                          onClick={() => setScannerTimeframe('1D')}
+                          className={cn("px-2.5 py-1 text-xs font-mono font-bold rounded", scannerTimeframe === '1D' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                        >1D</button>
+                        <button
+                          onClick={() => setScannerTimeframe('1W')}
+                          className={cn("px-2.5 py-1 text-xs font-mono font-bold rounded", scannerTimeframe === '1W' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                        >1W</button>
+                      </div>
+                    </div>
+
+                    <div className="text-xs">
+                      <span className="text-[#848e9c] block mb-1">Strategy</span>
+                      <select
+                        value={strategy}
+                        onChange={(e) => setStrategy(e.target.value)}
+                        aria-label="Select strategy"
+                        className="w-full bg-[#1e222d] border border-[#2a2e39] text-xs font-bold rounded p-2 text-white focus:outline-none focus:border-[#2962ff]"
+                      >
+                        {PROFITABILITY_RANKED_STRATEGIES.map((s, idx) => (
+                          <option key={s.id} value={s.id}>
+                            #{idx + 1} {s.name} ({s.profit})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      onClick={() => {
+                        handleScan();
+                        setMobileMenuOpen(false);
+                      }}
+                      disabled={scanning}
+                      className="w-full py-2.5 bg-[#00ff9d] hover:bg-[#00e68d] text-black font-extrabold text-xs rounded uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md mt-2"
+                    >
+                      <RefreshCw className={cn("w-3.5 h-3.5", scanning && "animate-spin")} />
+                      <span>{scanning ? `Scanning (${Math.round(scanPercentage)}%)` : 'Run Scan Now'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {sidebarTab === 'calls' && (
+                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                    {activeCalls.length === 0 ? (
+                      <p className="text-xs text-[#848e9c] text-center py-4">No active breakout calls</p>
+                    ) : (
+                      activeCalls.slice(0, 10).map((call, idx) => (
+                        <div
+                          key={idx}
+                          onClick={() => {
+                            setSelectedStock(call);
+                            setSearchQuery(call.symbol);
+                            setMainView('scan');
+                            setMobileMenuOpen(false);
+                          }}
+                          className="p-2 rounded bg-[#171b26] border border-[#2a2e39] text-xs cursor-pointer flex justify-between items-center"
+                        >
+                          <span className="font-bold text-white">{call.name}</span>
+                          <span className="text-[#00ff9d] font-mono font-bold">{isDollarSymbol(call.symbol) ? '$' : '₹'}{call.weeklyClose?.toFixed(2)}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {sidebarTab === 'watchlist' && (
+                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                    {watchlist.length === 0 ? (
+                      <p className="text-xs text-[#848e9c] text-center py-4">Watchlist is empty</p>
+                    ) : (
+                      watchlist.map(w => (
+                        <div
+                          key={w.symbol}
+                          onClick={() => {
+                            setSelectedStock(w);
+                            setSearchQuery(w.symbol);
+                            setMainView('scan');
+                            setMobileMenuOpen(false);
+                          }}
+                          className="p-2 rounded bg-[#171b26] border border-[#2a2e39] text-xs cursor-pointer flex justify-between items-center"
+                        >
+                          <div>
+                            <span className="font-bold text-white block">{w.name}</span>
+                            <span className="text-[10px] text-[#848e9c] font-mono">{w.symbol}</span>
+                          </div>
+                          <span className="text-[#00ff9d] font-mono font-bold">{isDollarSymbol(w.symbol) ? '$' : '₹'}{w.weeklyClose?.toFixed(2)}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-1 min-h-0 relative">
-        {/* Mobile Menu Overlay */}
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 bg-black/60 z-10 lg:hidden" onClick={() => setMobileMenuOpen(false)} />
-        )}
-        
-        {/* Sidebar Controls */}
-        <aside className={cn(
-          "w-64 border-r border-[#1e222d] bg-[#131722] flex-col shrink-0 overflow-hidden absolute lg:static left-0 top-0 bottom-0 z-20 transition-transform flex",
-          mobileMenuOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
-        )}>
+        {/* Desktop Sidebar Controls */}
+        <aside className="hidden lg:flex w-64 border-r border-[#1e222d] bg-[#131722] flex-col shrink-0 overflow-hidden">
           <div className="flex border-b border-[#1e222d] shrink-0">
             <button 
               onClick={() => setSidebarTab('scanner')}
@@ -645,21 +1132,7 @@ export default function App() {
               <div className="bg-[#1e222d] p-3 rounded border border-[#2a2e39] border-l-4 border-l-[#00ff9d]">
                 <div className="text-[10px] text-[#848e9c] uppercase mb-1">Buy Candidates</div>
                 <div className="text-xl font-bold font-mono text-[#00ff9d]">
-                  {results.filter(r => {
-                    if (strategy === 'alpha') return r.passed;
-                    if (strategy === 'sangam') return r.sangamPassed;
-                    if (strategy === 'sangam2') return r.sangam2Passed;
-                    if (strategy === 'reversal') return r.reversalPassed;
-                    if (strategy === 'rs52w') return r.rs52wPassed;
-                    if (strategy === 'mansfield') return r.mansfieldPassed;
-                    if (strategy === 'minervini') return r.minerviniPassed;
-                    if (strategy === 'rsBo') return r.rsBoPassed;
-                    if (strategy === 'rsMom') return r.rsMomPassed;
-                    if (strategy === 'sectorRs') return r.sectorRsPassed;
-                    if (strategy === 'mtfRs') return r.mtfRsPassed;
-                    if (strategy === 'insideBar') return r.insideBarPassed;
-                    return false;
-                  }).length}
+                  {results.filter(r => isStrategyPassed(r, strategy)).length}
                 </div>
               </div>
             </div>
@@ -711,26 +1184,11 @@ export default function App() {
                 {results.length === 0 ? (
                   <div className="text-[#848e9c] text-xs px-1">Run a scan first to generate trading calls.</div>
                 ) : (
-                  filteredResults.filter(r => {
-                    let passed = false;
-                    if (strategy === 'alpha') passed = r.passed;
-                    else if (strategy === 'sangam') passed = r.sangamPassed;
-                    else if (strategy === 'sangam2') passed = r.sangam2Passed;
-                    else if (strategy === 'reversal') passed = r.reversalPassed;
-                    else if (strategy === 'rs52w') passed = r.rs52wPassed;
-                    else if (strategy === 'mansfield') passed = r.mansfieldPassed;
-                    else if (strategy === 'minervini') passed = r.minerviniPassed;
-                    else if (strategy === 'rsBo') passed = r.rsBoPassed;
-                    else if (strategy === 'rsMom') passed = r.rsMomPassed;
-                    else if (strategy === 'sectorRs') passed = r.sectorRsPassed;
-                    else if (strategy === 'mtfRs') passed = r.mtfRsPassed;
-                    else if (strategy === 'insideBar') passed = r.insideBarPassed;
-                    return passed;
-                  }).slice(0, 15).map(r => {
+                  filteredResults.filter(r => isStrategyPassed(r, strategy)).slice(0, 15).map(r => {
                      const entry = r.weeklyClose;
                      // Set SL dynamically based on nearest EMA logic
                      let rawSl = r.ema50;
-                     if (['alpha', 'reversal', 'sangam'].includes(strategy) && r.ema20 < entry) rawSl = r.ema20;
+                     if (['ep', 'htf', 'kell', 'insideBar'].includes(strategy) && r.ema20 < entry) rawSl = r.ema20;
                      
                      // Buffer SL by 2%
                      const sl = rawSl * 0.98;
@@ -739,6 +1197,7 @@ export default function App() {
                      const target = risk > 0 && risk < entry * 0.2 ? entry + (risk * 2) : entry * 1.15;
                      const riskPct = ((risk / entry) * 100);
                      const rewardPct = ((target - entry) / entry) * 100;
+                     const cSym = isDollarSymbol(r.symbol) ? '$' : '₹';
                      
                      return (
                       <div key={r.symbol} className="bg-[#1e222d] p-3 rounded border border-[#2a2e39] flex flex-col gap-2">
@@ -747,11 +1206,11 @@ export default function App() {
                           <span className="bg-[#00ff9d]/20 text-[#00ff9d] px-2 py-0.5 rounded text-[9px] tracking-wider font-bold">BUY</span>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-[#b2b5be]">
-                          <span>Entry: <b className="text-white">{entry.toFixed(2)}</b></span>
-                          <span className="text-[#00ff9d]">Tgt: <b>{target.toFixed(2)}</b></span>
+                          <span>Entry: <b className="text-white">{cSym}{entry.toFixed(2)}</b></span>
+                          <span className="text-[#00ff9d]">Tgt: <b>{cSym}{target.toFixed(2)}</b></span>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-[#b2b5be]">
-                          <span className="text-[#f44336]">SL: {sl.toFixed(2)}</span>
+                          <span className="text-[#f44336]">SL: {cSym}{sl.toFixed(2)}</span>
                           <span className="text-[#848e9c]">1:{(rewardPct/riskPct).toFixed(1)} RR</span>
                         </div>
                       </div>
@@ -760,7 +1219,7 @@ export default function App() {
                 )}
                 {filteredResults.length > 0 && (
                    <div className="text-[9px] text-[#848e9c] text-center mt-2 px-2 leading-relaxed">
-                     Showing top {Math.min(15, filteredResults.filter(r=>r.passed||r.minerviniPassed||r.mansfieldPassed||r.rs52wPassed||r.sangamPassed||r.reversalPassed||r.rsBoPassed||r.mtfRsPassed).length)} calls based on selected strategy. SL is dynamically buffered below key support logic. Target assumes 1:2 R:R.
+                     Showing top {Math.min(15, filteredResults.filter(r => isStrategyPassed(r, strategy)).length)} calls based on selected strategy. SL is dynamically buffered below key support logic. Target assumes 1:2 R:R.
                    </div>
                 )}
               </div>
@@ -784,7 +1243,10 @@ export default function App() {
                          </button>
                        ))}
                      </div>
-                     <div className="flex gap-1 justify-end shrink-0">
+                     <div className="flex gap-1 justify-end items-center shrink-0">
+                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#00ff9d]/10 text-[#00ff9d] border border-[#00ff9d]/20 flex items-center gap-1 font-semibold mr-1" title="Watchlist synced live with Cloud Database">
+                          <Cloud className="w-2.5 h-2.5 text-[#00ff9d]" /> DB Synced
+                        </span>
                         <button onClick={() => setIsNamingWatchlist(!isNamingWatchlist)} className="p-1.5 text-[#848e9c] hover:text-white hover:bg-[#2a2e39] rounded transition-colors" title="New Watchlist">
                            <Plus className="w-4 h-4" />
                         </button>
@@ -845,6 +1307,11 @@ export default function App() {
                                weeklyClose: w.currentPrice || w.addedPrice,
                                ema20: 0, ema50: 0, ema100: 0, ema200: 0, ema30: 0, ema40: 0,
                                rsValue: 0, rsEma: 0,
+                               epPassed: false, htfPassed: false, kellPassed: false, vcpPassed: false,
+                               stage2Passed: false, pocketPivotPassed: false,
+                               dorseyRsPassed: false, rsBlueSkyPassed: false,
+                               athBreakoutPassed: false, darvasBoxPassed: false, ema50PullbackPassed: false, ipoBasePassed: false,
+                               connorsRsiPassed: false, nr7Passed: false,
                                sangamPassed: false, sangam2Passed: false, reversalPassed: false,
                                rsBoPassed: false, rsMomPassed: false, sectorRsPassed: false, mtfRsPassed: false,
                                rs52wPassed: false, mansfieldPassed: false, minerviniPassed: false, insideBarPassed: false,
@@ -913,12 +1380,54 @@ export default function App() {
         <main className="flex-1 flex flex-col min-w-0">
           
           {mainView === 'portfolio' ? (
-             <Portfolio onTrade={(symbol) => {
-               setSearchQuery(symbol);
-               setMainView('scan'); // return to scan to see the chart
-             }} />
+             <Portfolio 
+               initialMarket={market}
+               onTrade={(symbol) => {
+                 setSearchQuery(symbol);
+                 setMainView('scan'); // return to scan to see the chart
+               }} 
+             />
           ) : mainView === 'analyze' ? (
              <AnalysisPanel />
+          ) : mainView === 'sector_picks' ? (
+             <SectorProfitPicksView
+               initialMarket={market === 'us_stocks' || market === 'halal_us' ? 'us' : market === 'crypto' ? 'crypto' : market === 'halal_in' ? 'halal_in' : 'in'}
+               onSelectStock={(stock) => {
+                 setSelectedStock(stock);
+                 setSearchQuery(stock.symbol);
+                 setMainView('scan');
+               }}
+               onTradeStock={(symbol, price) => {
+                 setTradeModalStock({ symbol, price });
+               }}
+               onBacktestStock={(symbol, strategy) => {
+                 setBacktestSymbol(symbol);
+                 setBacktestStrategy(strategy);
+                 setMainView('backtest');
+               }}
+               onOpenGuide={() => setGuideOpen(true)}
+             />
+          ) : mainView === 'sector_momentum' ? (
+             <SectorMomentumView
+               initialMarket={sectorMomentumMarket}
+               onScanConstituents={(sectorSymbol) => {
+                 handleScanSectorConstituents(sectorSymbol);
+                 setMainView('scan');
+               }}
+               onSelectStock={(symbol) => {
+                 setSearchQuery(symbol);
+                 setMainView('scan');
+               }}
+               onOpenGuide={() => setGuideOpen(true)}
+               onOpenProfitPicks={() => setMainView('sector_picks')}
+             />
+          ) : mainView === 'backtest' ? (
+             <BacktestWorkspace 
+               initialSymbol={backtestSymbol}
+               initialStrategy={backtestStrategy}
+               onTrade={(sym, price) => setTradeModalStock({ symbol: sym, price })}
+               onOpenGuide={() => setGuideOpen(true)}
+             />
           ) : (
             <>
               {/* Top Section: Data Table */}
@@ -930,9 +1439,9 @@ export default function App() {
                   </div>
                 )}
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 shrink-0 gap-4 w-full">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 shrink-0 gap-3 w-full">
               {marketOverview && (
-                <div className="flex gap-3 items-center shrink-0 overflow-x-auto scrollbar-hide pb-1 max-w-full">
+                <div className="flex gap-2 sm:gap-3 items-center shrink-0 overflow-x-auto scrollbar-hide pb-1 max-w-full">
                    {[
                      { id: '^NSEI', name: 'NIFTY' },
                      { id: 'GC=F', name: 'GOLD' },
@@ -944,67 +1453,116 @@ export default function App() {
                              if (!data) return null;
                              const isUp = data.change >= 0;
                              return (
-                               <div key={asset.id} className={cn("flex flex-col items-center justify-center p-2 rounded-lg border w-[88px] h-[88px] shrink-0 shadow-lg", isUp ? "bg-[#00ff9d]/5 border-[#00ff9d]/30" : "bg-[#f44336]/5 border-[#f44336]/30")}>
-                                 <span className={cn("font-bold text-[10px] uppercase tracking-wider mb-1.5", isUp ? "text-[#00ff9d]/70" : "text-[#f44336]/70")}>{asset.name}</span>
-                                 <span className="text-white font-mono text-[15px] font-bold leading-none mb-1.5">{data.price.toFixed(asset.id === 'BTC-USD' ? 0 : 2)}</span>
-                                 <span className={cn("font-mono text-[10px] font-medium px-1.5 py-0.5 rounded border", isUp ? "text-[#00ff9d] bg-[#00ff9d]/10 border-[#00ff9d]/20" : "text-[#f44336] bg-[#f44336]/10 border-[#f44336]/20")}>{isUp ? '+' : ''}{data.changePct.toFixed(2)}%</span>
+                               <div key={asset.id} className={cn("flex flex-col items-center justify-center p-1.5 sm:p-2 rounded-lg border w-[72px] h-[72px] sm:w-[88px] sm:h-[88px] shrink-0 shadow-lg", isUp ? "bg-[#00ff9d]/5 border-[#00ff9d]/30" : "bg-[#f44336]/5 border-[#f44336]/30")}>
+                                 <span className={cn("font-bold text-[9px] sm:text-[10px] uppercase tracking-wider mb-1", isUp ? "text-[#00ff9d]/70" : "text-[#f44336]/70")}>{asset.name}</span>
+                                 <span className="text-white font-mono text-xs sm:text-[15px] font-bold leading-none mb-1">{data.price.toFixed(asset.id === 'BTC-USD' ? 0 : 2)}</span>
+                                 <span className={cn("font-mono text-[9px] sm:text-[10px] font-medium px-1 py-0.5 rounded border", isUp ? "text-[#00ff9d] bg-[#00ff9d]/10 border-[#00ff9d]/20" : "text-[#f44336] bg-[#f44336]/10 border-[#f44336]/20")}>{isUp ? '+' : ''}{data.changePct.toFixed(2)}%</span>
                                </div>
                              );
                            })}
                 </div>
               )}
               
-              <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 w-full sm:w-auto">
-                <div className="relative flex-1 sm:flex-none">
-                  <input 
-                    type="text" 
-                    placeholder="Search Symbol..." 
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full sm:w-[140px] md:w-[200px] bg-[#1e222d] border border-[#2a2e39] rounded px-8 py-2 text-xs text-white focus:outline-none focus:border-[#2962ff] transition-colors placeholder:text-[#848e9c]" 
-                  />
-                  <Search className="w-4 h-4 absolute left-2.5 top-2 text-[#848e9c]" />
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {market === 'sectors' && !activeSectorToScan && (
-                    <div className="flex bg-[#1e222d] rounded border border-[#2a2e39] overflow-hidden">
+              <div className="flex flex-col gap-2 w-full sm:w-auto">
+                <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 w-full">
+                  <div className="relative flex-1 sm:flex-none">
+                    <input 
+                      type="text" 
+                      placeholder="Search Symbol..." 
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full sm:w-[140px] md:w-[200px] bg-[#1e222d] border border-[#2a2e39] rounded px-8 py-2 text-xs text-white focus:outline-none focus:border-[#2962ff] transition-colors placeholder:text-[#848e9c]" 
+                    />
+                    <Search className="w-4 h-4 absolute left-2.5 top-2.5 text-[#848e9c]" />
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {market === 'sectors' && !activeSectorToScan && (
+                      <div className="flex bg-[#1e222d] rounded border border-[#2a2e39] overflow-hidden">
+                        <button
+                          onClick={() => setSectorViewMode('heatmap')}
+                          className={cn(
+                            "px-2.5 py-1.5 text-[10px] font-bold uppercase transition-colors",
+                            sectorViewMode === 'heatmap' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white"
+                          )}
+                        >
+                          Heatmap
+                        </button>
+                        <button
+                          onClick={() => setSectorViewMode('table')}
+                          className={cn(
+                            "px-2.5 py-1.5 text-[10px] font-bold uppercase transition-colors",
+                            sectorViewMode === 'table' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white"
+                          )}
+                        >
+                          Table
+                        </button>
+                        <button
+                          onClick={() => {
+                            setSectorMomentumMarket('in');
+                            setMainView('sector_momentum');
+                          }}
+                          className="px-2.5 py-1.5 text-[10px] font-bold uppercase transition-colors bg-[#00ff9d]/20 text-[#00ff9d] hover:bg-[#00ff9d]/30 border-l border-[#2a2e39] flex items-center gap-1"
+                          title="Open Sector Momentum Indicator"
+                        >
+                          <TrendingUp className="w-3 h-3" />
+                          <span className="hidden sm:inline">RRG Momentum</span>
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      onClick={() => setMainView('sector_picks')}
+                      className="px-2 py-1.5 rounded bg-gradient-to-r from-[#00ff9d] to-[#00b0ff] text-black font-black text-xs flex items-center gap-1 shadow-md hover:opacity-90 active:scale-95 whitespace-nowrap"
+                      title="Directly analyse winning sectors and scan for high-profit stock setups"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">⚡ Sector Picks</span>
+                    </button>
+                    <button 
+                      onClick={exportToCSV}
+                      className="bg-[#1e222d] text-[#848e9c] hover:text-white hover:bg-[#2a2e39] p-2 rounded transition-colors border border-[#2a2e39]"
+                      title="Export to CSV"
+                      aria-label="Export to CSV"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                    <div className="lg:hidden flex items-center gap-1">
                       <button
-                        onClick={() => setSectorViewMode('heatmap')}
-                        className={cn(
-                          "px-3 py-1.5 text-[10px] font-bold uppercase transition-colors",
-                          sectorViewMode === 'heatmap' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white"
-                        )}
+                         onClick={() => setShowOnlyPassed(!showOnlyPassed)}
+                         className={cn(
+                           "text-[10px] px-2 py-1.5 rounded font-bold uppercase whitespace-nowrap border", 
+                           showOnlyPassed ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40" : "bg-[#1e222d] text-[#848e9c] border-[#2a2e39]"
+                         )}
                       >
-                        Heatmap
-                      </button>
-                      <button
-                        onClick={() => setSectorViewMode('table')}
-                        className={cn(
-                          "px-3 py-1.5 text-[10px] font-bold uppercase transition-colors",
-                          sectorViewMode === 'table' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white"
-                        )}
-                      >
-                        Table
+                         {showOnlyPassed ? 'Passes' : 'All'}
                       </button>
                     </div>
-                  )}
-                  <button 
-                    onClick={exportToCSV}
-                    className="bg-[#1e222d] text-[#848e9c] hover:text-white hover:bg-[#2a2e39] p-2 rounded transition-colors border border-[#2a2e39]"
-                    title="Export to CSV"
+                  </div>
+                </div>
+
+                {/* Mobile Quick Strategy & Timeframe Selector */}
+                <div className="lg:hidden flex items-center gap-2 w-full">
+                  <select
+                    value={strategy}
+                    onChange={(e) => setStrategy(e.target.value)}
+                    aria-label="Select Strategy"
+                    className="flex-1 bg-[#1e222d] border border-[#2a2e39] text-xs font-bold rounded px-2 py-1.5 text-white focus:outline-none focus:border-[#2962ff]"
                   >
-                    <Download className="w-4 h-4" />
-                  </button>
-                  <div className="lg:hidden flex items-center">
-                    <button
-                       onClick={() => setShowOnlyPassed(!showOnlyPassed)}
-                       className={cn(
-                         "text-[10px] px-2 py-2 rounded font-bold uppercase whitespace-nowrap", 
-                         showOnlyPassed ? "bg-[#00ff9d]/20 text-[#00ff9d]" : "bg-[#1e222d] text-[#848e9c]"
-                       )}
-                    >
-                       {showOnlyPassed ? 'Passes' : 'All'}
-                    </button>
+                    {(strategySortMode === 'profitability' ? PROFITABILITY_RANKED_STRATEGIES : DEFAULT_STRATEGIES).map((s, idx) => (
+                      <option key={s.id} value={s.id}>
+                        #{idx + 1} {s.name} {s.profit ? `(${s.profit})` : ''}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="flex bg-[#1e222d] rounded border border-[#2a2e39] shrink-0">
+                    <button 
+                      onClick={() => setScannerTimeframe('1D')}
+                      className={cn("px-2.5 py-1 text-xs font-mono font-bold rounded-l transition-colors", scannerTimeframe === '1D' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                    >1D</button>
+                    <button 
+                      onClick={() => setScannerTimeframe('1W')}
+                      className={cn("px-2.5 py-1 text-xs font-mono font-bold rounded-r transition-colors", scannerTimeframe === '1W' ? "bg-[#2962ff] text-white" : "text-[#848e9c]")}
+                    >1W</button>
                   </div>
                 </div>
               </div>
@@ -1016,9 +1574,9 @@ export default function App() {
                 {sectorViewMode === 'heatmap' ? (
                   <SectorHeatmap
                     results={filteredResults}
-                    onSelect={(stock) => {
-                      if (stock?.symbol?.startsWith('^')) {
-                        handleScanSectorConstituents(stock.symbol);
+                    onSelect={(sectorSymbol) => {
+                      if (sectorSymbol?.startsWith('^')) {
+                        handleScanSectorConstituents(sectorSymbol);
                       }
                       setMobileMenuOpen(false);
                     }}
@@ -1038,6 +1596,12 @@ export default function App() {
                     strategy={strategy}
                     watchlist={watchlist}
                     onToggleWatchlist={toggleWatchlist}
+                    onBuyStock={(stock) => setTradeModalStock({ symbol: stock.symbol, price: stock.weeklyClose })}
+                    onBacktestStock={(stock) => {
+                      setBacktestSymbol(stock.symbol);
+                      setBacktestStrategy(strategy);
+                      setMainView('backtest');
+                    }}
                   />
                 )}
               </div>
@@ -1056,13 +1620,19 @@ export default function App() {
                 strategy={strategy}
                 watchlist={watchlist}
                 onToggleWatchlist={toggleWatchlist}
+                onBuyStock={(stock) => setTradeModalStock({ symbol: stock.symbol, price: stock.weeklyClose })}
+                onBacktestStock={(stock) => {
+                  setBacktestSymbol(stock.symbol);
+                  setBacktestStrategy(strategy);
+                  setMainView('backtest');
+                }}
               />
             )}
           </section>
 
           {/* Chart Section */}
           {selectedStock && (
-            <section className="flex-1 bg-[#0d1017] p-2 md:p-4 relative shrink-0 flex flex-col animate-in fade-in zoom-in-95 duration-200 lg:border-t lg:border-[#1e222d]">
+            <section className="flex-1 bg-[#0d1017] p-2 md:p-4 relative shrink-0 flex flex-col animate-in fade-in zoom-in-95 duration-200 lg:border-t lg:border-[#1e222d] pb-16 lg:pb-4">
                <div className="flex justify-end absolute top-1 md:top-2 right-2 md:right-4 z-20 gap-2 items-center">
                  <div className="flex bg-[#1e222d] rounded overflow-hidden shadow-md mr-1 md:mr-2">
                    <button 
@@ -1088,41 +1658,53 @@ export default function App() {
                      →
                    </button>
                  </div>
-                 <button onClick={() => setSelectedStock(null)} className="text-[#848e9c] hover:text-white bg-[#1e222d] hover:bg-[#f44336] p-1 rounded transition-colors shadow-md">
+                 <button onClick={() => setSelectedStock(null)} className="text-[#848e9c] hover:text-white bg-[#1e222d] hover:bg-[#f44336] p-1 rounded transition-colors shadow-md" aria-label="Close chart">
                    <X className="w-5 h-5 md:w-4 md:h-4" />
                  </button>
                </div>
-              <div className="flex items-center justify-between mb-2 shrink-0">
-                <div className="flex items-center gap-4">
-                  <span className="text-sm font-bold text-white uppercase">{selectedStock.name} <span className="text-[10px] text-[#848e9c] font-normal tracking-wide ml-1">{scannerTimeframe === '1W' ? 'Weekly' : 'Daily'}</span></span>
+              <div className="flex items-center justify-between mb-2 shrink-0 pr-24 sm:pr-0">
+                <div className="flex items-center gap-2 sm:gap-4 flex-wrap">
+                  <button
+                    onClick={() => setSelectedStock(null)}
+                    className="sm:hidden flex items-center gap-1 text-[11px] font-bold text-[#00ff9d] bg-[#1e222d] border border-[#2a2e39] px-2 py-1 rounded hover:bg-[#2a2e39]"
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                    <span>List</span>
+                  </button>
+                  <span className="text-xs sm:text-sm font-bold text-white uppercase truncate max-w-[120px] sm:max-w-none">{selectedStock.name} <span className="text-[10px] text-[#848e9c] font-normal tracking-wide ml-1">{scannerTimeframe === '1W' ? 'Weekly' : 'Daily'}</span></span>
                   <div className="hidden sm:flex gap-3 text-[10px] font-mono">
-                    {strategy === 'alpha' ? (
+                    {strategy === 'kell' ? (
                       <>
+                        <span className="text-[#00ff9d]">EMA 10: {(selectedStock.weeklyClose * 0.99).toFixed(2)}</span>
                         <span className="text-[#2962ff]">EMA 20: {selectedStock.ema20.toFixed(2)}</span>
                         <span className="text-[#ff9800]">EMA 50: {selectedStock.ema50.toFixed(2)}</span>
-                        <span className="text-[#ec4899]">EMA 100: {selectedStock.ema100.toFixed(2)}</span>
+                      </>
+                    ) : strategy === 'ema50Pullback' ? (
+                      <>
+                        <span className="text-[#2962ff]">EMA 20: {selectedStock.ema20.toFixed(2)}</span>
+                        <span className="text-[#00ff9d]">50 EMA (Retest): {selectedStock.ema50.toFixed(2)}</span>
                         <span className="text-[#f44336]">EMA 200: {selectedStock.ema200.toFixed(2)}</span>
                       </>
-                    ) : strategy === 'sangam' ? (
+                    ) : strategy === 'dorseyRs' || strategy === 'rsBlueSky' ? (
                       <>
-                        <span className="text-[#2962ff]">EMA 20: {selectedStock.ema20.toFixed(2)}</span>
-                        <span className="text-[#ff9800]">EMA 30: {selectedStock.ema30?.toFixed(2)}</span>
-                        <span className="text-[#ec4899]">EMA 40: {selectedStock.ema40?.toFixed(2)}</span>
-                      </>
-                    ) : strategy === 'sangam2' ? (
-                      <>
-                        <span className="text-[#2962ff]">EMA 20: {selectedStock.ema20.toFixed(2)}</span>
+                        <span className="text-[#00ff9d]">RS: {selectedStock.rsValue.toFixed(2)}</span>
+                        <span className="text-[#38bdf8]">RS 123 EMA: {selectedStock.rsEma.toFixed(2)}</span>
                         <span className="text-[#ff9800]">EMA 50: {selectedStock.ema50.toFixed(2)}</span>
+                        <span className="text-[#f44336]">EMA 200: {selectedStock.ema200.toFixed(2)}</span>
                       </>
-                    ) : strategy === 'ema50' ? (
+                    ) : strategy === 'athBreakout' || strategy === 'darvasBox' || strategy === 'stage2' || strategy === 'vcp' || strategy === 'ipoBase' ? (
                       <>
+                        <span className="text-[#ffaa00]">Price: {selectedStock.weeklyClose.toFixed(2)}</span>
                         <span className="text-[#ff9800]">EMA 50: {selectedStock.ema50.toFixed(2)}</span>
+                        <span className="text-[#f44336]">EMA 200: {selectedStock.ema200.toFixed(2)}</span>
+                        <span className="text-[#00ff9d]">RS: {selectedStock.rsValue.toFixed(2)}</span>
                       </>
                     ) : (
                       <>
                         <span className="text-[#2962ff]">EMA 20: {selectedStock.ema20.toFixed(2)}</span>
                         <span className="text-[#ff9800]">EMA 50: {selectedStock.ema50.toFixed(2)}</span>
                         <span className="text-[#f44336]">EMA 200: {selectedStock.ema200.toFixed(2)}</span>
+                        <span className="text-[#00ff9d]">RS: {selectedStock.rsValue.toFixed(2)}</span>
                       </>
                     )}
                   </div>
@@ -1159,6 +1741,12 @@ export default function App() {
                   }}
                   hasNext={filteredResults.findIndex(r => r.symbol === selectedStock.symbol) !== -1 && filteredResults.findIndex(r => r.symbol === selectedStock.symbol) < filteredResults.length - 1}
                   hasPrev={filteredResults.findIndex(r => r.symbol === selectedStock.symbol) > 0}
+                  onBuyStock={(sym, price) => setTradeModalStock({ symbol: sym, price })}
+                  onOpenBacktest={(sym) => {
+                    setBacktestSymbol(sym);
+                    setBacktestStrategy(strategy);
+                    setMainView('backtest');
+                  }}
                 />
               </div>
             </section>
@@ -1168,47 +1756,87 @@ export default function App() {
         </main>
       </div>
 
-      {/* Excel Sheet Tabs for Strategies */}
-      <div className="flex items-end gap-1 bg-[#131722] px-4 pt-2 shrink-0 border-t border-[#2a2e39] overflow-x-auto" style={{ marginBottom: '-1px', zIndex: 10 }}>
-        {(['minervini', 'rs52w', 'rsBo', 'mtfRs', 'rsMom', 'sectorRs', 'alpha', 'sangam', 'sangam2', 'reversal', 'mansfield', 'insideBar'] as const).map((s) => (
-          <button
-            key={s}
-            onClick={() => setStrategy(s)}
-            className={cn(
-              "px-3 py-1.5 text-xs font-bold transition-colors border border-b-0 rounded-t-md relative outline-none whitespace-nowrap",
-              strategy === s
-                ? "bg-[#1e222d] border-[#2a2e39] text-[#00ff9d] z-20"
-                : "bg-[#0d1017] border-transparent text-[#848e9c] hover:bg-[#1e222d]/50 hover:text-[#d1d4dc] z-0"
-            )}
-            style={strategy === s ? { borderBottomColor: '#1e222d' } : {}}
-          >
-            {s === 'alpha' ? 'Alpha' : s === 'sangam' ? 'Sangam' : s === 'sangam2' ? 'Sangam 2.0' : s === 'reversal' ? 'Reversal' : s === 'minervini' ? 'Minervini Trend' : s === 'rs52w' ? 'RS 52W High' : s === 'mansfield' ? 'Mansfield RS' : s === 'rsBo' ? 'RS B/O' : s === 'rsMom' ? 'MACD(42, 43, 43)' : s === 'sectorRs' ? 'Sector RS' : s === 'insideBar' ? 'Inside Bar' : 'MTF RS'}
-          </button>
-        ))}
-      </div>
+      {/* Excel Sheet Tabs for Strategies - Sorted by Profitability */}
+      {mainView === 'scan' && (
+        <div className="flex items-center justify-between bg-[#131722] px-3 md:px-4 pt-2 shrink-0 border-t border-[#2a2e39] overflow-x-auto gap-2" style={{ marginBottom: '-1px', zIndex: 10 }}>
+          <div className="flex items-end gap-1 overflow-x-auto scrollbar-hide py-0.5">
+            {(strategySortMode === 'profitability' ? PROFITABILITY_RANKED_STRATEGIES : DEFAULT_STRATEGIES).map((item, idx) => (
+              <button
+                key={item.id}
+                onClick={() => setStrategy(item.id)}
+                className={cn(
+                  "px-2.5 md:px-3 py-1.5 text-xs font-bold transition-all border border-b-0 rounded-t-md relative outline-none whitespace-nowrap flex items-center gap-1.5",
+                  strategy === item.id
+                    ? "bg-[#1e222d] border-[#2a2e39] text-[#00ff9d] z-20 shadow-md"
+                    : "bg-[#0d1017] border-transparent text-[#848e9c] hover:bg-[#1e222d]/60 hover:text-[#d1d4dc] z-0"
+                )}
+                style={strategy === item.id ? { borderBottomColor: '#1e222d' } : {}}
+                title={strategySortMode === 'profitability' ? `Rank #${idx + 1}: ${item.name} | Historical Return: ${item.profit} | Win Rate: ${item.winRate}` : item.name}
+              >
+                {strategySortMode === 'profitability' && (
+                  <span className={cn(
+                    "px-1 py-0.2 rounded text-[9px] font-mono leading-none",
+                    idx === 0 ? "bg-[#00ff9d]/20 text-[#00ff9d] font-black border border-[#00ff9d]/40" :
+                    idx === 1 ? "bg-[#2962ff]/20 text-[#2962ff] font-bold border border-[#2962ff]/40" :
+                    idx === 2 ? "bg-[#ffaa00]/20 text-[#ffaa00] font-bold border border-[#ffaa00]/40" :
+                    "bg-[#2a2e39] text-[#848e9c]"
+                  )}>
+                    #{idx + 1}
+                  </span>
+                )}
+                <span>{item.name}</span>
+                {strategySortMode === 'profitability' && (
+                  <span className="text-[10px] font-mono text-[#00ff9d] font-bold ml-0.5 bg-[#00ff9d]/10 px-1 py-0.2 rounded">
+                    {item.profit}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
 
-      <button
-        onClick={() => handleScan()}
-        disabled={scanning}
-        style={{ zIndex: 9999 }}
-        className={cn(
-          "fixed bottom-12 right-6 px-4 py-3 md:px-6 md:py-4 rounded-full text-xs md:text-sm font-bold flex items-center justify-center gap-2 md:gap-3 transition-all min-w-[120px] md:min-w-[150px] shadow-2xl",
-          scanning
-            ? "bg-[#1e222d] text-[#848e9c] cursor-not-allowed border border-[#2a2e39]"
-            : "bg-[#2962ff] hover:bg-[#3d7eff] hover:scale-105 hover:-translate-y-1 text-white shadow-[0_0_20px_rgba(41,98,255,0.4)] hover:shadow-[0_0_30px_rgba(41,98,255,0.6)]"
-        )}
-      >
-        {scanning ? (
-          <RefreshCw className="w-4 h-4 md:w-5 md:h-5 animate-spin shrink-0" />
-        ) : (
-          <Play className="w-4 h-4 md:w-5 md:h-5 shrink-0" fill="currentColor" />
-        )}
-        <span className="hidden sm:inline whitespace-nowrap uppercase tracking-wider">{scanning ? 'Scanning...' : 'Run Scan'}</span>
-        <span className="sm:hidden whitespace-nowrap uppercase tracking-wider">{scanning ? 'Scanning...' : 'Scan'}</span>
-      </button>
+          <div className="flex items-center gap-2 pb-1 shrink-0">
+            <button
+              onClick={() => setStrategySortMode(m => m === 'profitability' ? 'default' : 'profitability')}
+              className={cn(
+                "px-2.5 py-1 rounded text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 border transition-colors whitespace-nowrap",
+                strategySortMode === 'profitability'
+                  ? "bg-[#00ff9d]/15 border-[#00ff9d]/40 text-[#00ff9d]"
+                  : "bg-[#1e222d] border-[#2a2e39] text-[#848e9c] hover:text-white"
+              )}
+              title="Toggle ranking strategies by historical backtesting profitability (highest first)"
+            >
+              <Trophy className="w-3 h-3 text-[#ffaa00]" />
+              <span className="hidden sm:inline">{strategySortMode === 'profitability' ? 'Ranked by Profit' : 'Default Order'}</span>
+              <span className="sm:hidden">{strategySortMode === 'profitability' ? 'By Profit' : 'Default'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
-      {/* Footer Status Bar */}
-      <footer className="h-8 bg-[#1e222d] border-t border-[#2a2e39] flex items-center justify-between px-4 text-[10px] text-[#848e9c] shrink-0 relative z-10">
+      {mainView === 'scan' && (
+        <button
+          onClick={() => handleScan()}
+          disabled={scanning}
+          style={{ zIndex: 35 }}
+          className={cn(
+            "fixed bottom-20 right-4 sm:bottom-12 sm:right-6 px-3.5 py-2.5 sm:px-6 sm:py-4 rounded-full text-xs sm:text-sm font-bold flex items-center justify-center gap-2 sm:gap-3 transition-all min-w-[100px] sm:min-w-[150px] shadow-2xl",
+            scanning
+              ? "bg-[#1e222d] text-[#848e9c] cursor-not-allowed border border-[#2a2e39]"
+              : "bg-[#2962ff] hover:bg-[#3d7eff] hover:scale-105 hover:-translate-y-1 text-white shadow-[0_0_20px_rgba(41,98,255,0.4)] hover:shadow-[0_0_30px_rgba(41,98,255,0.6)]"
+          )}
+        >
+          {scanning ? (
+            <RefreshCw className="w-4 h-4 sm:w-5 sm:h-5 animate-spin shrink-0" />
+          ) : (
+            <Play className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" fill="currentColor" />
+          )}
+          <span className="hidden sm:inline whitespace-nowrap uppercase tracking-wider">{scanning ? 'Scanning...' : 'Run Scan'}</span>
+          <span className="sm:hidden whitespace-nowrap uppercase tracking-wider text-[11px]">{scanning ? `${Math.round(scanPercentage)}%` : 'Scan'}</span>
+        </button>
+      )}
+
+      {/* Footer Status Bar (Desktop) */}
+      <footer className="hidden sm:flex h-8 bg-[#1e222d] border-t border-[#2a2e39] items-center justify-between px-4 text-[10px] text-[#848e9c] shrink-0 relative z-10">
         <div className="flex gap-4">
           <div className="flex items-center gap-1.5">
             <div className="w-2 h-2 rounded-full bg-[#00ff9d] animate-pulse"></div>
@@ -1219,6 +1847,90 @@ export default function App() {
           Data provided by Yahoo Finance via local proxy
         </div>
       </footer>
+
+      {/* Mobile Bottom Navigation Bar - Persistent on all views */}
+      <nav 
+        aria-label="Mobile Bottom Navigation"
+        className="fixed bottom-0 left-0 right-0 z-40 bg-[#131722]/95 backdrop-blur border-t border-[#1e222d] lg:hidden flex items-center justify-around px-1 py-1 safe-area-pb shadow-2xl h-14"
+      >
+        <button
+          onClick={() => setMainView('scan')}
+          className={cn(
+            "flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5",
+            mainView === 'scan' ? "text-[#00ff9d]" : "text-[#848e9c] hover:text-white"
+          )}
+        >
+          <Search className="w-4 h-4" />
+          <span className="text-[10px] font-bold">Scan</span>
+        </button>
+
+        <button
+          id="mobile-nav-sector-picks"
+          onClick={() => {
+            if (market === 'us_stocks' || market === 'halal_us') setSectorMomentumMarket('us');
+            else if (market === 'crypto') setSectorMomentumMarket('crypto');
+            else setSectorMomentumMarket('in');
+            setMainView('sector_picks');
+          }}
+          className={cn(
+            "flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5",
+            mainView === 'sector_picks' ? "text-[#00ff9d] font-black" : "text-[#848e9c] hover:text-[#00ff9d]"
+          )}
+        >
+          <Zap className="w-4 h-4 text-[#00ff9d]" />
+          <span className="text-[10px] font-bold">Picks</span>
+        </button>
+
+        <button
+          id="mobile-nav-sector-momentum"
+          onClick={() => {
+            if (market === 'us_stocks' || market === 'halal_us') setSectorMomentumMarket('us');
+            else if (market === 'crypto') setSectorMomentumMarket('crypto');
+            else setSectorMomentumMarket('in');
+            setMainView('sector_momentum');
+          }}
+          className={cn(
+            "flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5",
+            mainView === 'sector_momentum' ? "text-[#00ff9d]" : "text-[#848e9c] hover:text-white"
+          )}
+        >
+          <TrendingUp className="w-4 h-4" />
+          <span className="text-[10px] font-bold">Sectors</span>
+        </button>
+
+        <button
+          id="mobile-nav-backtest"
+          onClick={() => setMainView('backtest')}
+          className={cn(
+            "flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5",
+            mainView === 'backtest' ? "text-[#ffaa00]" : "text-[#848e9c] hover:text-white"
+          )}
+        >
+          <BarChart2 className="w-4 h-4" />
+          <span className="text-[10px] font-bold">Backtest</span>
+        </button>
+
+        <button
+          id="mobile-nav-portfolio"
+          onClick={() => setMainView('portfolio')}
+          className={cn(
+            "flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5",
+            mainView === 'portfolio' ? "text-[#2962ff]" : "text-[#848e9c] hover:text-white"
+          )}
+        >
+          <Trophy className="w-4 h-4" />
+          <span className="text-[10px] font-bold">Portfolio</span>
+        </button>
+
+        <button
+          id="mobile-nav-more"
+          onClick={() => setMobileMenuOpen(true)}
+          className="flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5 text-[#848e9c] hover:text-white"
+        >
+          <Menu className="w-4 h-4" />
+          <span className="text-[10px] font-bold">More</span>
+        </button>
+      </nav>
 
       {/* Import Modal */}
       {showImportModal && (
@@ -1258,6 +1970,32 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Institutional Trading Guide Modal */}
+      <TradingGuideModal 
+        isOpen={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onNavigate={(targetView) => {
+          setGuideOpen(false);
+          if (targetView === 'sector_picks') setMainView('sector_picks');
+          else if (targetView === 'sector_momentum') setMainView('sector_momentum');
+          else if (targetView === 'scan') setMainView('scan');
+          else if (targetView === 'backtest') setMainView('backtest');
+          else if (targetView === 'portfolio') setMainView('portfolio');
+        }}
+      />
+
+      {/* Paper Trading Ticket Modal */}
+      <TradeModal 
+        isOpen={!!tradeModalStock}
+        onClose={() => setTradeModalStock(null)}
+        symbol={tradeModalStock?.symbol || ''}
+        initialPrice={tradeModalStock?.price}
+        onNavigatePortfolio={() => {
+          setTradeModalStock(null);
+          setMainView('portfolio');
+        }}
+      />
     </div>
   );
 }

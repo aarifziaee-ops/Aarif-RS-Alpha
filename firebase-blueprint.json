@@ -1,0 +1,58 @@
+{
+  "entities": {
+    "watchlists": {
+      "title": "Watchlists",
+      "description": "Custom user watchlists and stocks",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name"]
+    },
+    "trades": {
+      "title": "Paper Trading Orders",
+      "description": "Open and closed trading positions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "symbol": { "type": "string" },
+        "type": { "type": "string" },
+        "shares": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "status": { "type": "string" },
+        "pnl": { "type": "number" },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["id", "symbol", "type", "shares", "entryPrice"]
+    },
+    "portfolio": {
+      "title": "User Portfolio Balance",
+      "description": "Paper trading cash balance and equity",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "cash": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "cash"]
+    },
+    "alerts": {
+      "title": "Price Alerts",
+      "description": "Target price and stop loss alerts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "symbol": { "type": "string" },
+        "targetPrice": { "type": "number" },
+        "alertType": { "type": "string" },
+        "triggered": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "symbol", "targetPrice"]
+    }
+  }
+}

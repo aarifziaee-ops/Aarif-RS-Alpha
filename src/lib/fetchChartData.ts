@@ -68,33 +68,40 @@ export function calculateMACD(values: number[], fastPeriod: number, slowPeriod: 
   return { macd: macdFormatted, signal: signalLine, hist };
 }
 
+import { safeFetch } from './api';
+
 export async function fetchRawData(symbol: string, range: string, interval: string) {
-  const baseUrl = typeof window === 'undefined' ? 'http://localhost:3000' : '';
-  const res = await fetch(`${baseUrl}/api/historical?symbol=${encodeURIComponent(symbol)}&range=${range}&interval=${interval}`);
-  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-  const json = await res.json();
-  if (!json?.chart?.result?.[0]) throw new Error("Invalid data format");
-  
-  const result = json.chart.result[0];
-  const timestamps = result.timestamp || [];
-  const quote = result.indicators?.quote?.[0] || {};
-  
-  const data = [];
-  for (let i = 0; i < timestamps.length; i++) {
-      if (quote.close[i] != null) {
-          // Adjust timestamp for timezone offsets if needed, but Yahoo generally returns UTC timestamps.
-          // lightweight-charts needs UNIX timestamps in seconds for exact time, or YYYY-MM-DD for daily.
-          data.push({
-              time: timestamps[i],
-              open: quote.open[i],
-              high: quote.high[i],
-              low: quote.low[i],
-              close: quote.close[i],
-              volume: quote.volume[i] || 0
-          });
-      }
+  try {
+    const res = await safeFetch(`/api/historical?symbol=${encodeURIComponent(symbol)}&range=${range}&interval=${interval}`, {
+      retries: 2,
+      retryDelayMs: 500
+    });
+    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+    const json = await res.json();
+    if (!json?.chart?.result?.[0]) throw new Error("Invalid data format");
+    
+    const result = json.chart.result[0];
+    const timestamps = result.timestamp || [];
+    const quote = result.indicators?.quote?.[0] || {};
+    
+    const data = [];
+    for (let i = 0; i < timestamps.length; i++) {
+        if (quote.close[i] != null) {
+            data.push({
+                time: timestamps[i],
+                open: quote.open[i] ?? quote.close[i],
+                high: quote.high[i] ?? quote.close[i],
+                low: quote.low[i] ?? quote.close[i],
+                close: quote.close[i],
+                volume: quote.volume[i] || 0
+            });
+        }
+    }
+    return data;
+  } catch (err: any) {
+    console.warn(`[Chart Data] Failed to load data for ${symbol}:`, err?.message || err);
+    return [];
   }
-  return data;
 }
 
 export async function getChartData(symbol: string, timeframe: string) {
@@ -106,15 +113,31 @@ export async function getChartData(symbol: string, timeframe: string) {
   else if (timeframe === '1D') { range = '5y'; interval = '1d'; }
   else if (timeframe === '1H') { range = '2y'; interval = '1h'; }
 
-  const [stock, nifty] = await Promise.all([
+  // Select appropriate benchmark
+  let benchmarkSymbol = '^NSEI';
+  if (symbol.includes('-USD') || symbol.includes('-USDT') || symbol.includes('BTC')) {
+    benchmarkSymbol = 'BTC-USD';
+  } else if (symbol.endsWith('.KA')) {
+    benchmarkSymbol = 'PAK';
+  } else if (!symbol.endsWith('.NS') && !symbol.endsWith('.BO') && !symbol.startsWith('^')) {
+    benchmarkSymbol = '^GSPC';
+  }
+
+  const [stock, benchmark] = await Promise.all([
     fetchRawData(symbol, range, interval),
-    fetchRawData('^NSEI', range, interval)
+    fetchRawData(benchmarkSymbol, range, interval).catch(() => [])
   ]);
 
-  // Align Nifty data by timestamp
-  const niftyLookup = new Map<number, number>();
-  for (const n of nifty) {
-      niftyLookup.set(n.time, n.close);
+  if (!stock || stock.length === 0) {
+    throw new Error(`No chart data available for ${symbol}`);
+  }
+
+  // Align Benchmark data by timestamp
+  const benchmarkLookup = new Map<number, number>();
+  if (Array.isArray(benchmark)) {
+    for (const b of benchmark) {
+      benchmarkLookup.set(b.time, b.close);
+    }
   }
 
   const closes = stock.map(s => s.close);
@@ -130,13 +153,11 @@ export async function getChartData(symbol: string, timeframe: string) {
 
   const rsValues: number[] = [];
   for (const s of stock) {
-      const nClose = niftyLookup.get(s.time);
-      if (nClose) {
-          rsValues.push(s.close / nClose);
+      const bClose = benchmarkLookup.get(s.time);
+      if (bClose && bClose > 0) {
+          rsValues.push(s.close / bClose);
       } else {
-          // fallback if exactly matching timestamp is missing
-          // simply carry forward last value or use null.
-          rsValues.push(rsValues.length > 0 ? rsValues[rsValues.length - 1] : 0);
+          rsValues.push(rsValues.length > 0 ? rsValues[rsValues.length - 1] : 1.0);
       }
   }
 

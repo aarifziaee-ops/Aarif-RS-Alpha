@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { TrendingUp, TrendingDown, DollarSign, Briefcase, Plus, X } from 'lucide-react';
+import { TrendingUp, TrendingDown, DollarSign, Briefcase, Plus, X, CloudCheck, Cloud } from 'lucide-react';
 import { cn } from './StockTable';
+import { isDollarSymbol } from '../lib/types';
+import { subscribePortfolioDoc, savePortfolioDocToCloud } from '../lib/firebase';
+import { safeFetchJson } from '../lib/api';
 
 export interface Position {
   symbol: string;
@@ -23,23 +26,79 @@ export interface PortfolioData {
   history: Trade[];
 }
 
+const getPortfolioData = (marketType: 'in' | 'us' | 'psx'): PortfolioData => {
+  const isDol = marketType === 'us';
+  const isPsx = marketType === 'psx';
+  const key = isPsx ? 'trader_portfolio_psx' : (isDol ? 'trader_portfolio_us' : 'trader_portfolio_in');
+  const defCash = isDol ? 100000 : 1000000;
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return JSON.parse(saved);
+    if (!isDol && !isPsx) {
+      const legacy = localStorage.getItem('trader_portfolio');
+      if (legacy) return JSON.parse(legacy);
+    }
+  } catch {}
+  return { cash: defCash, positions: [], history: [] };
+};
+
 export function Portfolio({
-  onTrade
+  onTrade,
+  initialMarket = 'in'
 }: {
   onTrade?: (symbol: string) => void;
+  initialMarket?: string;
 }) {
-  const [data, setData] = useState<PortfolioData>(() => {
-    const saved = localStorage.getItem('trader_portfolio');
-    if (saved) return JSON.parse(saved);
-    return { cash: 1000000, positions: [], history: [] }; // 10L default
-  });
+  const isInitialPsx = initialMarket === 'psx' || initialMarket === 'halal_psx';
+  const isInitialUS = initialMarket === 'us' || initialMarket === 'us_stocks' || initialMarket === 'crypto' || initialMarket === 'halal_us';
+  const [activeMarket, setActiveMarket] = useState<'in' | 'us' | 'psx'>(isInitialPsx ? 'psx' : (isInitialUS ? 'us' : 'in'));
 
+  const isDollar = activeMarket === 'us';
+  const isPsx = activeMarket === 'psx';
+  const currency = isPsx ? '₨' : (isDollar ? '$' : '₹');
+  const storageKey = isPsx ? 'trader_portfolio_psx' : (isDollar ? 'trader_portfolio_us' : 'trader_portfolio_in');
+  const defaultCash = isDollar ? 100000 : 1000000;
+  const locale = isPsx ? 'en-PK' : (isDollar ? 'en-US' : 'en-IN');
+
+  const [data, setData] = useState<PortfolioData>(() => getPortfolioData(isInitialPsx ? 'psx' : (isInitialUS ? 'us' : 'in')));
   const [livePrices, setLivePrices] = useState<Record<string, number>>({});
   const [loadingPrices, setLoadingPrices] = useState(false);
+  const isRemoteUpdateRef = React.useRef(false);
+
+  // Sync with market tab changes
+  const handleMarketChange = (newMarket: 'in' | 'us' | 'psx') => {
+    setActiveMarket(newMarket);
+    setData(getPortfolioData(newMarket));
+  };
 
   useEffect(() => {
-    localStorage.setItem('trader_portfolio', JSON.stringify(data));
-  }, [data]);
+    localStorage.setItem(storageKey, JSON.stringify(data));
+    if (activeMarket === 'in') {
+      localStorage.setItem('trader_portfolio', JSON.stringify(data));
+    }
+    // Prevent feedback loop if this change came from cloud onSnapshot
+    if (isRemoteUpdateRef.current) {
+      isRemoteUpdateRef.current = false;
+      return;
+    }
+    // Sync to Cloud Firestore
+    savePortfolioDocToCloud(storageKey, data);
+  }, [data, storageKey, activeMarket]);
+
+  // Subscribe to real-time Cloud Firestore updates
+  useEffect(() => {
+    const unsub = subscribePortfolioDoc(storageKey, (cloudData) => {
+      if (cloudData && (cloudData.cash !== undefined || cloudData.positions)) {
+        isRemoteUpdateRef.current = true;
+        setData({
+          cash: cloudData.cash ?? defaultCash,
+          positions: cloudData.positions || [],
+          history: cloudData.history || []
+        });
+      }
+    });
+    return () => unsub();
+  }, [storageKey, defaultCash]);
 
   // Fetch prices for active positions
   useEffect(() => {
@@ -50,20 +109,18 @@ export function Portfolio({
       setLoadingPrices(true);
       try {
         const symbols = data.positions.map(p => p.symbol);
-        const baseUrl = typeof window === 'undefined' ? 'http://localhost:3000' : '';
-        const res = await fetch(`${baseUrl}/api/quote`, {
+        const prices = await safeFetchJson<Record<string, any>>('/api/quote', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify({ symbols })
+          body: JSON.stringify({ symbols }),
+          retries: 1,
+          retryDelayMs: 500
         });
-        if (!res.ok) {
-            const text = await res.text();
-            throw new Error(`Failed to fetch quote: ${res.status} ${text}`);
-        }
-        const prices = await res.json();
         if (isMounted) setLivePrices(prices);
-      } catch (err) {
-        console.error(err);
+      } catch (err: any) {
+        // Silently skip background polling failures
+        if (!err?.message?.includes('Failed to fetch') && err?.name !== 'TypeError') {
+          console.warn('[Portfolio] Could not refresh live prices:', err?.message || err);
+        }
       } finally {
         if (isMounted) setLoadingPrices(false);
       }
@@ -99,14 +156,14 @@ export function Portfolio({
       
       // Check cash for buy
       if (isBuy && prev.cash < tradeValue) {
-        alert("Insufficient cash for this trade!");
+        alert(`Insufficient cash for this trade! Required: ${currency}${tradeValue.toLocaleString(locale, { maximumFractionDigits: 2 })} | Available: ${currency}${prev.cash.toLocaleString(locale, { maximumFractionDigits: 2 })}`);
         return prev;
       }
 
       // Check qty for sell
       const existingPos = prev.positions.find(p => p.symbol === symbol);
       if (!isBuy && (!existingPos || existingPos.qty < qty)) {
-        alert("Insufficient quantity to sell!");
+        alert(`Insufficient quantity to sell! You hold ${existingPos?.qty || 0} shares.`);
         return prev;
       }
 
@@ -153,11 +210,11 @@ export function Portfolio({
   const portfolioValue = data.cash + totalCurrentValue;
 
   return (
-    <div className="flex-1 flex flex-col p-4 md:p-6 overflow-y-auto">
+    <div className="flex-1 flex flex-col p-3 sm:p-4 md:p-6 overflow-y-auto pb-20 lg:pb-6">
       {tradeForm && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
           <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-6 w-full max-w-sm shrink-0 shadow-2xl relative animate-in zoom-in-95 duration-200">
-            <button onClick={() => setTradeForm(null)} className="absolute top-4 right-4 text-[#848e9c] hover:text-white"><X className="w-4 h-4" /></button>
+            <button onClick={() => setTradeForm(null)} className="absolute top-4 right-4 text-[#848e9c] hover:text-white" aria-label="Close form"><X className="w-4 h-4" /></button>
             <h3 className="text-lg font-bold text-white mb-4">Execute Paper Trade</h3>
             <form onSubmit={handleExecuteTrade} className="flex flex-col gap-4">
               <div>
@@ -177,7 +234,7 @@ export function Portfolio({
                   type="text" 
                   value={tradeForm.symbol}
                   onChange={(e) => setTradeForm({...tradeForm, symbol: e.target.value.toUpperCase()})}
-                  placeholder="e.g. RELIANCE.NS"
+                  placeholder={isDollar ? "e.g. NVDA, AAPL, BTC-USD" : "e.g. RELIANCE.NS, TCS.NS"}
                   className="w-full bg-[#131722] border border-[#2a2e39] rounded px-3 py-2 text-white placeholder:text-[#848e9c]/50 focus:border-[#2962ff] focus:outline-none" 
                   required
                 />
@@ -189,21 +246,21 @@ export function Portfolio({
                     type="number" 
                     value={tradeForm.qty}
                     onChange={(e) => setTradeForm({...tradeForm, qty: e.target.value})}
-                    placeholder="100"
+                    placeholder={isDollar ? "10" : "100"}
                     min="1"
                     className="w-full bg-[#131722] border border-[#2a2e39] rounded px-3 py-2 text-white placeholder:text-[#848e9c]/50 focus:border-[#2962ff] focus:outline-none font-mono" 
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#848e9c] uppercase font-bold mb-1">Price Limit</label>
+                  <label className="block text-xs text-[#848e9c] uppercase font-bold mb-1">Price Limit ({currency})</label>
                   <input 
                     type="number" 
-                    step="0.05"
+                    step="any"
                     value={tradeForm.price}
                     onChange={(e) => setTradeForm({...tradeForm, price: e.target.value})}
-                    placeholder="2500.50"
-                    min="0.05"
+                    placeholder={isDollar ? "145.50" : "2500.50"}
+                    min="0.01"
                     className="w-full bg-[#131722] border border-[#2a2e39] rounded px-3 py-2 text-white placeholder:text-[#848e9c]/50 focus:border-[#2962ff] focus:outline-none font-mono" 
                     required
                   />
@@ -211,7 +268,7 @@ export function Portfolio({
               </div>
               <div className="pt-2 mt-2 border-t border-[#2a2e39] flex items-center justify-between">
                  <span className="text-xs text-[#848e9c]">Total Value</span>
-                 <span className="font-bold text-white font-mono">₹{((parseFloat(tradeForm.qty)||0) * (parseFloat(tradeForm.price)||0)).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                 <span className="font-bold text-white font-mono">{currency}{((parseFloat(tradeForm.qty)||0) * (parseFloat(tradeForm.price)||0)).toLocaleString(locale, { maximumFractionDigits: 2 })}</span>
               </div>
               <button 
                 type="submit"
@@ -227,55 +284,152 @@ export function Portfolio({
         </div>
       )}
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 sm:mb-6 gap-3">
         <div>
-          <h2 className="text-xl font-bold text-white mb-1">Paper Trading Portfolio</h2>
+          <div className="flex items-center gap-2 mb-0.5">
+            <h2 className="text-lg sm:text-xl font-bold text-white">Paper Trading Portfolio</h2>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#2962ff]/20 text-[#2962ff] font-bold border border-[#2962ff]/30">
+              {currency} {isPsx ? 'PKR' : (isDollar ? 'USD' : 'INR')}
+            </span>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00ff9d]/15 text-[#00ff9d] font-bold border border-[#00ff9d]/30 flex items-center gap-1" title="Real-time Cloud Database Storage">
+              <CloudCheck className="w-3 h-3 text-[#00ff9d]" /> DB Synced
+            </span>
+          </div>
           <p className="text-xs text-[#848e9c]">Practice trading strategies with simulated capital.</p>
         </div>
-        <div className="flex gap-2">
+
+        {/* Market Switcher & Actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex bg-[#131722] p-0.5 rounded-lg border border-[#2a2e39]">
+            <button
+              onClick={() => handleMarketChange('in')}
+              className={cn(
+                "px-2.5 py-1 text-xs font-bold rounded transition-colors flex items-center gap-1",
+                activeMarket === 'in' ? "bg-[#2962ff] text-white shadow" : "text-[#848e9c] hover:text-white"
+              )}
+            >
+              <span>🇮🇳 India (₹)</span>
+            </button>
+            <button
+              onClick={() => handleMarketChange('us')}
+              className={cn(
+                "px-2.5 py-1 text-xs font-bold rounded transition-colors flex items-center gap-1",
+                activeMarket === 'us' ? "bg-[#2962ff] text-white shadow" : "text-[#848e9c] hover:text-white"
+              )}
+            >
+              <span>🇺🇸 US & Crypto ($)</span>
+            </button>
+            <button
+              onClick={() => handleMarketChange('psx')}
+              className={cn(
+                "px-2.5 py-1 text-xs font-bold rounded transition-colors flex items-center gap-1",
+                activeMarket === 'psx' ? "bg-[#00a859] text-white shadow font-bold" : "text-[#848e9c] hover:text-white"
+              )}
+            >
+              <span>🇵🇰 Pakistan (₨)</span>
+            </button>
+          </div>
+
           <button 
             onClick={() => setTradeForm({ symbol: '', type: 'BUY', qty: '', price: '' })}
-            className="text-[10px] uppercase font-bold text-white bg-[#2962ff] px-3 py-1.5 rounded hover:bg-[#3d7eff] transition flex items-center gap-1"
+            className="text-[10px] sm:text-xs uppercase font-bold text-white bg-[#2962ff] px-3 py-1.5 rounded hover:bg-[#3d7eff] transition flex items-center gap-1 shadow"
           >
-            <Plus className="w-3 h-3" /> New Trade
+            <Plus className="w-3.5 h-3.5" /> New Trade
           </button>
           <button 
             onClick={() => {
-              if (confirm('Are you sure you want to reset your portfolio to default ₹1,000,000? All history will be lost.')) {
-                setData({ cash: 1000000, positions: [], history: [] });
+              if (confirm(`Are you sure you want to reset your ${isDollar ? 'US & Crypto' : 'Indian'} portfolio to default ${currency}${defaultCash.toLocaleString(locale)}? All history will be lost.`)) {
+                setData({ cash: defaultCash, positions: [], history: [] });
               }
             }}
-            className="text-[10px] uppercase font-bold text-[#f44336] bg-[#f44336]/10 px-3 py-1.5 rounded hover:bg-[#f44336]/20 transition"
+            className="text-[10px] sm:text-xs uppercase font-bold text-[#f44336] bg-[#f44336]/10 px-3 py-1.5 rounded hover:bg-[#f44336]/20 transition"
           >
             Reset Account
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
-        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-4">
-          <div className="text-[10px] text-[#848e9c] font-bold uppercase mb-1">Total Value</div>
-          <div className="text-2xl font-bold font-mono text-white">₹{portfolioValue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-4 mb-6 sm:mb-8">
+        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-3 sm:p-4">
+          <div className="text-[9px] sm:text-[10px] text-[#848e9c] font-bold uppercase mb-1">Total Value</div>
+          <div className="text-base sm:text-2xl font-bold font-mono text-white truncate">
+            {currency}{portfolioValue.toLocaleString(locale, { maximumFractionDigits: isDollar ? 2 : 0 })}
+          </div>
         </div>
-        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-4">
-          <div className="text-[10px] text-[#848e9c] font-bold uppercase mb-1">Available Cash</div>
-          <div className="text-2xl font-bold font-mono text-white">₹{data.cash.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</div>
+        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-3 sm:p-4">
+          <div className="text-[9px] sm:text-[10px] text-[#848e9c] font-bold uppercase mb-1">Available Cash</div>
+          <div className="text-base sm:text-2xl font-bold font-mono text-white truncate">
+            {currency}{data.cash.toLocaleString(locale, { maximumFractionDigits: isDollar ? 2 : 0 })}
+          </div>
         </div>
-        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-4">
-          <div className="text-[10px] text-[#848e9c] font-bold uppercase mb-1">Invested Value</div>
-          <div className="text-2xl font-bold font-mono text-white">₹{totalInvested.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</div>
+        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-3 sm:p-4">
+          <div className="text-[9px] sm:text-[10px] text-[#848e9c] font-bold uppercase mb-1">Invested Value</div>
+          <div className="text-base sm:text-2xl font-bold font-mono text-white truncate">
+            {currency}{totalInvested.toLocaleString(locale, { maximumFractionDigits: isDollar ? 2 : 0 })}
+          </div>
         </div>
-        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-4">
-          <div className="text-[10px] text-[#848e9c] font-bold uppercase mb-1">Unrealized P&L</div>
-          <div className={cn("text-2xl font-bold font-mono", totalUnrealizedPnL >= 0 ? "text-[#00ff9d]" : "text-[#f44336]")}>
-            {totalUnrealizedPnL >= 0 ? '+' : ''}₹{totalUnrealizedPnL.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+        <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-3 sm:p-4">
+          <div className="text-[9px] sm:text-[10px] text-[#848e9c] font-bold uppercase mb-1">Unrealized P&L</div>
+          <div className={cn("text-base sm:text-2xl font-bold font-mono truncate", totalUnrealizedPnL >= 0 ? "text-[#00ff9d]" : "text-[#f44336]")}>
+            {totalUnrealizedPnL >= 0 ? '+' : ''}{currency}{totalUnrealizedPnL.toLocaleString(locale, { maximumFractionDigits: isDollar ? 2 : 0 })}
           </div>
         </div>
       </div>
 
-      <h3 className="text-sm font-bold text-white uppercase mb-3">Active Positions</h3>
-      <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg overflow-hidden mb-8">
-        <table className="w-full text-left text-sm">
+      <h3 className="text-xs sm:text-sm font-bold text-white uppercase mb-3">Active Positions ({data.positions.length})</h3>
+      
+      {/* Mobile Positions Card View */}
+      <div className="sm:hidden space-y-2.5 mb-6">
+        {data.positions.length === 0 ? (
+          <div className="p-4 bg-[#1e222d] border border-[#2a2e39] rounded-lg text-center text-xs text-[#848e9c]">
+            No active positions. View a chart to start paper trading.
+          </div>
+        ) : (
+          data.positions.map(p => {
+            const posCurr = isDollarSymbol(p.symbol) ? '$' : currency;
+            const ltp = livePrices[p.symbol] || p.avgPrice;
+            const invested = p.qty * p.avgPrice;
+            const current = p.qty * ltp;
+            const pnl = current - invested;
+            const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
+
+            return (
+              <div key={p.symbol} className="bg-[#1e222d] border border-[#2a2e39] rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-white text-sm">{p.symbol}</span>
+                  <span className={cn("font-mono font-bold text-xs px-2 py-0.5 rounded", pnl >= 0 ? "bg-[#00ff9d]/15 text-[#00ff9d]" : "bg-[#f44336]/15 text-[#f44336]")}>
+                    {pnl >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-[#2a2e39]/60">
+                  <div>
+                    <span className="text-[10px] text-[#848e9c] block">Qty & Avg</span>
+                    <span className="font-mono text-white">{p.qty} @ {posCurr}{p.avgPrice.toFixed(2)}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-[#848e9c] block">LTP</span>
+                    <span className="font-mono text-white font-bold">{posCurr}{ltp.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-[#848e9c] block">Invested</span>
+                    <span className="font-mono text-[#b2b5be]">{posCurr}{invested.toFixed(2)}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-[#848e9c] block">P&L</span>
+                    <span className={cn("font-mono font-bold", pnl >= 0 ? "text-[#00ff9d]" : "text-[#f44336]")}>
+                      {pnl >= 0 ? '+' : ''}{posCurr}{pnl.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Positions Table */}
+      <div className="hidden sm:block bg-[#1e222d] border border-[#2a2e39] rounded-lg overflow-x-auto mb-8">
+        <table className="w-full text-left text-sm min-w-[600px]">
           <thead className="bg-[#131722] text-[#848e9c] text-xs uppercase tracking-wider">
             <tr>
               <th className="p-3 font-semibold">Symbol</th>
@@ -294,22 +448,23 @@ export function Portfolio({
               </tr>
             ) : (
                 data.positions.map(p => {
+                    const posCurr = isDollarSymbol(p.symbol) ? '$' : currency;
                     const ltp = livePrices[p.symbol] || p.avgPrice;
                     const invested = p.qty * p.avgPrice;
                     const current = p.qty * ltp;
                     const pnl = current - invested;
-                    const pnlPct = (pnl / invested) * 100;
+                    const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
 
                     return (
                         <tr key={p.symbol} className="hover:bg-[#2a2e39]/50 transition-colors">
                             <td className="p-3 font-bold text-white">{p.symbol}</td>
                             <td className="p-3 font-mono text-right text-[#b2b5be]">{p.qty}</td>
-                            <td className="p-3 font-mono text-right text-[#b2b5be]">₹{p.avgPrice.toFixed(2)}</td>
-                            <td className="p-3 font-mono text-right text-white">₹{ltp.toFixed(2)}</td>
-                            <td className="p-3 font-mono text-right text-[#b2b5be]">₹{invested.toFixed(2)}</td>
-                            <td className="p-3 font-mono text-right text-white">₹{current.toFixed(2)}</td>
+                            <td className="p-3 font-mono text-right text-[#b2b5be]">{posCurr}{p.avgPrice.toFixed(2)}</td>
+                            <td className="p-3 font-mono text-right text-white">{posCurr}{ltp.toFixed(2)}</td>
+                            <td className="p-3 font-mono text-right text-[#b2b5be]">{posCurr}{invested.toFixed(2)}</td>
+                            <td className="p-3 font-mono text-right text-white">{posCurr}{current.toFixed(2)}</td>
                             <td className={cn("p-3 font-mono text-right font-bold", pnl >= 0 ? "text-[#00ff9d]" : "text-[#f44336]")}>
-                                {pnl >= 0 ? '+' : ''}₹{pnl.toFixed(2)} ({pnlPct.toFixed(2)}%)
+                                {pnl >= 0 ? '+' : ''}{posCurr}{pnl.toFixed(2)} ({pnlPct.toFixed(2)}%)
                             </td>
                         </tr>
                     );
@@ -319,9 +474,9 @@ export function Portfolio({
         </table>
       </div>
 
-      <h3 className="text-sm font-bold text-white uppercase mb-3">Trade History</h3>
-      <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg overflow-hidden">
-        <table className="w-full text-left text-sm">
+      <h3 className="text-xs sm:text-sm font-bold text-white uppercase mb-3">Trade History</h3>
+      <div className="bg-[#1e222d] border border-[#2a2e39] rounded-lg overflow-x-auto">
+        <table className="w-full text-left text-sm min-w-[500px]">
           <thead className="bg-[#131722] text-[#848e9c] text-xs uppercase tracking-wider">
             <tr>
               <th className="p-3 font-semibold">Date</th>
@@ -338,16 +493,19 @@ export function Portfolio({
                 <td colSpan={6} className="p-6 text-center text-[#848e9c]">No trade history</td>
               </tr>
             ) : (
-                [...data.history].sort((a,b) => b.date - a.date).map(t => (
-                    <tr key={t.id} className="hover:bg-[#2a2e39]/50 transition-colors">
-                        <td className="p-3 text-[#b2b5be] text-xs">{new Date(t.date).toLocaleString()}</td>
-                        <td className="p-3 font-bold text-white">{t.symbol}</td>
-                        <td className={cn("p-3 font-bold text-xs", t.type === 'BUY' ? 'text-[#00ff9d]' : 'text-[#f44336]')}>{t.type}</td>
-                        <td className="p-3 font-mono text-right text-[#b2b5be]">{t.qty}</td>
-                        <td className="p-3 font-mono text-right text-[#b2b5be]">₹{t.price.toFixed(2)}</td>
-                        <td className="p-3 font-mono text-right text-white">₹{(t.qty * t.price).toFixed(2)}</td>
-                    </tr>
-                ))
+                [...data.history].sort((a,b) => b.date - a.date).map(t => {
+                    const histCurr = isDollarSymbol(t.symbol) ? '$' : currency;
+                    return (
+                      <tr key={t.id} className="hover:bg-[#2a2e39]/50 transition-colors">
+                          <td className="p-3 text-[#b2b5be] text-xs">{new Date(t.date).toLocaleDateString()}</td>
+                          <td className="p-3 font-bold text-white">{t.symbol}</td>
+                          <td className={cn("p-3 font-bold text-xs", t.type === 'BUY' ? 'text-[#00ff9d]' : 'text-[#f44336]')}>{t.type}</td>
+                          <td className="p-3 font-mono text-right text-[#b2b5be]">{t.qty}</td>
+                          <td className="p-3 font-mono text-right text-[#b2b5be]">{histCurr}{t.price.toFixed(2)}</td>
+                          <td className="p-3 font-mono text-right text-white">{histCurr}{(t.qty * t.price).toFixed(2)}</td>
+                      </tr>
+                    );
+                })
             )}
           </tbody>
         </table>

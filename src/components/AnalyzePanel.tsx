@@ -4,11 +4,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useReactToPrint } from 'react-to-print';
 import { cn } from './StockTable';
+import { safeFetch } from '../lib/api';
 
 export function AnalysisPanel() {
   const [symbol, setSymbol] = useState('');
   const [type, setType] = useState<'fa' | 'ta' | 'qa'>('fa');
-  const [qaMarket, setQaMarket] = useState<'indian' | 'us'>('indian');
+  const [qaMarket, setQaMarket] = useState<'indian' | 'us' | 'pakistan'>('indian');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -23,14 +24,16 @@ export function AnalysisPanel() {
     setResult(null);
     setError(null);
 
-    const querySymbol = type === 'qa' ? (qaMarket === 'indian' ? 'INDIAN MARKET' : 'US MARKET') : symbol.toUpperCase();
+    const querySymbol = type === 'qa' 
+      ? (qaMarket === 'indian' ? 'INDIAN MARKET' : qaMarket === 'pakistan' ? 'PAKISTAN PSX (KSE-100) MARKET' : 'US MARKET') 
+      : symbol.toUpperCase();
 
     try {
-      const baseUrl = typeof window === 'undefined' ? 'http://localhost:3000' : '';
-      const res = await fetch(`${baseUrl}/api/analyze`, {
+      const res = await safeFetch('/api/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol: querySymbol, type })
+        body: JSON.stringify({ symbol: querySymbol, type }),
+        retries: 1,
+        timeoutMs: 45000
       });
       
       const data = await res.json();
@@ -44,7 +47,10 @@ export function AnalysisPanel() {
       
       setResult(data.result);
     } catch (err: any) {
-      setError(err.message);
+      const displayMsg = err?.message?.includes('Failed to fetch')
+        ? 'Network request failed. Please verify connection and try again.'
+        : (err?.message || 'Failed to generate analysis');
+      setError(displayMsg);
     } finally {
       setLoading(false);
     }
@@ -127,6 +133,16 @@ export function AnalysisPanel() {
                   >
                     <Globe className="w-4 h-4" /> US Market
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setQaMarket('pakistan')}
+                    className={cn(
+                      "flex-1 py-4 text-sm font-bold flex items-center justify-center gap-2 transition-colors sm:border-l border-[#2a2e39]",
+                      qaMarket === 'pakistan' ? "bg-[#00a859] text-white" : "text-[#848e9c] hover:bg-[#2a2e39] hover:text-white"
+                    )}
+                  >
+                    <Globe className="w-4 h-4" /> Pakistan (PSX)
+                  </button>
                 </div>
                 <button
                   type="submit"
@@ -149,7 +165,7 @@ export function AnalysisPanel() {
                      type="text"
                      value={symbol}
                      onChange={e => setSymbol(e.target.value.toUpperCase())}
-                     placeholder="e.g. RELIANCE.NS, AAPL"
+                     placeholder="e.g. RELIANCE.NS, AAPL, OGDC.KA"
                      className="w-full bg-[#131722] border border-[#2a2e39] rounded-lg pl-12 pr-4 py-4 text-white focus:outline-none focus:border-[#2962ff] uppercase transition-colors"
                      required
                    />
