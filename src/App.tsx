@@ -29,7 +29,7 @@
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, Edit2, TrendingUp, BarChart2, BookOpen, Trophy, HelpCircle, Zap, ArrowLeft, ExternalLink, Cloud } from 'lucide-react';
-import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock } from './lib/types';
+import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getMatchedStrategies } from './lib/types';
 import { runScan } from './lib/scanner';
 import { StockTable } from './components/StockTable';
 import { StockChart } from './components/Chart';
@@ -499,11 +499,12 @@ export default function App() {
     if (filteredResults.length === 0) return;
     
     // Define headers
-    const headers = ['Symbol', 'Name', 'Sector', 'Close Price', 'Target', 'SL', 'Risk %', 'R:R Ratio', 'Strategy Passed', 'EMA 20', 'EMA 50', 'EMA 200', 'RS Value'];
+    const headers = ['Symbol', 'Name', 'Sector', 'Close Price', 'Matched Strategies Count', 'Matched Strategies', 'Target', 'SL', 'Risk %', 'R:R Ratio', 'Strategy Passed', 'EMA 20', 'EMA 50', 'EMA 200', 'RS Value'];
     
     // Map data
     const rows = filteredResults.map(r => {
       const isPassed = isStrategyPassed(r, strategy);
+      const matched = getMatchedStrategies(r);
       const riskPct = r.riskPct || 0;
       const sl = r.dynamicSl || 0;
       const target = r.weeklyClose > sl ? r.weeklyClose + ((r.weeklyClose - sl) * 2) : 0;
@@ -514,6 +515,8 @@ export default function App() {
         r.name,
         r.sector || 'N/A',
         r.weeklyClose.toFixed(2),
+        String(matched.length),
+        matched.map(s => s.name).join(' | '),
         target.toFixed(2),
         sl.toFixed(2),
         riskPct.toFixed(2) + '%',
@@ -1198,12 +1201,29 @@ export default function App() {
                      const riskPct = ((risk / entry) * 100);
                      const rewardPct = ((target - entry) / entry) * 100;
                      const cSym = isDollarSymbol(r.symbol) ? '$' : '₹';
+                     const matched = getMatchedStrategies(r);
+                     const matchedTooltip = `Matches ${matched.length} ${matched.length === 1 ? 'strategy' : 'strategies'}: ${matched.map(s => s.name).join(', ')}`;
                      
                      return (
                       <div key={r.symbol} className="bg-[#1e222d] p-3 rounded border border-[#2a2e39] flex flex-col gap-2">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-sm text-white">{r.symbol}</span>
-                          <span className="bg-[#00ff9d]/20 text-[#00ff9d] px-2 py-0.5 rounded text-[9px] tracking-wider font-bold">BUY</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-sm text-white truncate">{r.symbol}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span
+                              title={matchedTooltip}
+                              className={cn(
+                                "px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border",
+                                matched.length >= 3
+                                  ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                                  : matched.length === 2
+                                  ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
+                                  : "bg-[#131722] text-[#b2b5be] border-[#2a2e39]"
+                              )}
+                            >
+                              {matched.length} {matched.length === 1 ? 'Strat' : 'Strats'}
+                            </span>
+                            <span className="bg-[#00ff9d]/20 text-[#00ff9d] px-2 py-0.5 rounded text-[9px] tracking-wider font-bold">BUY</span>
+                          </div>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-[#b2b5be]">
                           <span>Entry: <b className="text-white">{cSym}{entry.toFixed(2)}</b></span>
@@ -1672,6 +1692,24 @@ export default function App() {
                     <span>List</span>
                   </button>
                   <span className="text-xs sm:text-sm font-bold text-white uppercase truncate max-w-[120px] sm:max-w-none">{selectedStock.name} <span className="text-[10px] text-[#848e9c] font-normal tracking-wide ml-1">{scannerTimeframe === '1W' ? 'Weekly' : 'Daily'}</span></span>
+                  {(() => {
+                    const matched = getMatchedStrategies(selectedStock);
+                    return (
+                      <span
+                        title={matched.length > 0 ? `Matches ${matched.length} strategies: ${matched.map(s => s.name).join(', ')}` : 'Matches 0 strategies'}
+                        className={cn(
+                          "text-[10px] font-mono font-bold px-2 py-0.5 rounded border",
+                          matched.length >= 3
+                            ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                            : matched.length === 2
+                            ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
+                            : "bg-[#1e222d] text-[#b2b5be] border-[#2a2e39]"
+                        )}
+                      >
+                        {matched.length} {matched.length === 1 ? 'Strategy' : 'Strategies'}
+                      </span>
+                    );
+                  })()}
                   <div className="hidden sm:flex gap-3 text-[10px] font-mono">
                     {strategy === 'kell' ? (
                       <>

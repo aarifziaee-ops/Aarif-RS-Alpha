@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronUp, ChevronDown, ArrowRight, Plus, BarChart2, LayoutGrid, List } from 'lucide-react';
-import { ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getCurrencySymbol } from '../lib/types';
+import { ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getCurrencySymbol, getMatchedStrategies, getMatchedStrategyCount } from '../lib/types';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -19,7 +19,7 @@ interface StockTableProps {
   onBacktestStock?: (stock: ScanResult) => void;
 }
 
-type SortKey = 'name' | 'weeklyClose' | 'rsValue' | 'emaBullish' | 'rsPositive' | 'todayChange' | 'volume' | 'riskPct' | 'rewardRiskRatio';
+type SortKey = 'name' | 'weeklyClose' | 'strategyCount' | 'rsValue' | 'emaBullish' | 'rsPositive' | 'todayChange' | 'volume' | 'riskPct' | 'rewardRiskRatio';
 
 type SortState = {
   key: SortKey;
@@ -34,6 +34,11 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
     let valA: any = a[sort.key as keyof ScanResult];
     let valB: any = b[sort.key as keyof ScanResult];
     
+    if (sort.key === 'strategyCount') {
+       valA = getMatchedStrategyCount(a);
+       valB = getMatchedStrategyCount(b);
+    }
+
     if (sort.key === 'riskPct') {
        valA = valA ?? Infinity;
        valB = valB ?? Infinity;
@@ -109,6 +114,11 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
             const isSelected = selectedSymbol === result.symbol;
             const passed = isStrategyPassed(result, strategy);
             const isHighConviction = passed && (result.riskPct ?? Infinity) <= 4.5 && (result.rewardRiskRatio ?? 0) >= 2.5;
+            const matchedStrategies = getMatchedStrategies(result);
+            const matchedCount = matchedStrategies.length;
+            const matchedTooltip = matchedCount > 0
+              ? `Matches ${matchedCount} ${matchedCount === 1 ? 'strategy' : 'strategies'}: ${matchedStrategies.map(s => s.name).join(', ')}`
+              : 'Matches 0 strategies';
 
             return (
               <div
@@ -135,6 +145,21 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-white text-sm truncate">{result.name}</span>
+                        <span
+                          title={matchedTooltip}
+                          className={cn(
+                            "text-[9px] px-1.5 py-0.5 rounded font-mono font-bold border",
+                            matchedCount >= 3
+                              ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                              : matchedCount === 2
+                              ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
+                              : matchedCount === 1
+                              ? "bg-[#1e222d] text-[#d1d4dc] border-[#2a2e39]"
+                              : "bg-[#131722] text-[#848e9c] border-[#2a2e39]"
+                          )}
+                        >
+                          {matchedCount} {matchedCount === 1 ? 'Strat' : 'Strats'}
+                        </span>
                         {isHighConviction && (
                           <span className="text-[9px] bg-[#ffaa00]/20 text-[#ffaa00] px-1.5 py-0.2 rounded font-mono font-bold border border-[#ffaa00]/30">
                             ⭐ HIGH R:R
@@ -232,6 +257,9 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
               <th className="p-2.5 sm:p-3 font-medium cursor-pointer hover:text-white transition-colors text-right" onClick={() => handleSort('weeklyClose')}>
                 <div className="flex items-center justify-end gap-1">Price <SortIcon colKey="weeklyClose" /></div>
               </th>
+              <th className="p-2.5 sm:p-3 font-medium cursor-pointer hover:text-white transition-colors text-center" onClick={() => handleSort('strategyCount')} title="Number of bottom strategies matched">
+                <div className="flex items-center justify-center gap-1">Strats <SortIcon colKey="strategyCount" /></div>
+              </th>
               <th className="p-2.5 sm:p-3 font-medium text-right">
                 Sector
               </th>
@@ -257,6 +285,11 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
               const isSelected = selectedSymbol === result.symbol;
               const passed = isStrategyPassed(result, strategy);
               const isHighConviction = passed && (result.riskPct ?? Infinity) <= 4.5 && (result.rewardRiskRatio ?? 0) >= 2.5;
+              const matchedStrategies = getMatchedStrategies(result);
+              const matchedCount = matchedStrategies.length;
+              const matchedTooltip = matchedCount > 0
+                ? `Matches ${matchedCount} ${matchedCount === 1 ? 'strategy' : 'strategies'}: ${matchedStrategies.map(s => s.name).join(', ')}`
+                : 'Matches 0 strategies';
 
               return (
                 <tr 
@@ -290,6 +323,22 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                   </td>
                   <td className="p-2.5 sm:p-3 text-right font-mono text-sm sm:text-base font-bold">
                     {getCurrencySymbol(result.symbol)}{result.weeklyClose.toFixed(2)}
+                  </td>
+                  <td className="p-2.5 sm:p-3 text-center font-mono text-xs sm:text-sm font-bold" title={matchedTooltip}>
+                    <span
+                      className={cn(
+                        "inline-flex items-center justify-center min-w-[26px] px-2 py-0.5 rounded border font-bold",
+                        matchedCount >= 3
+                          ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                          : matchedCount === 2
+                          ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
+                          : matchedCount === 1
+                          ? "bg-[#1e222d] text-[#d1d4dc] border-[#2a2e39]"
+                          : "bg-[#131722] text-[#848e9c] border-[#2a2e39]/60"
+                      )}
+                    >
+                      {matchedCount}
+                    </span>
                   </td>
                   <td className="p-2.5 sm:p-3 text-right font-mono text-[10px] text-[#b2b5be] max-w-[120px] truncate">
                     {result.sector || '-'}
@@ -346,7 +395,7 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
             })}
             {results.length === 0 && (
               <tr>
-                <td colSpan={8} className="p-8 text-center text-[#848e9c]">
+                <td colSpan={9} className="p-8 text-center text-[#848e9c]">
                   Run the scan to see results
                 </td>
               </tr>

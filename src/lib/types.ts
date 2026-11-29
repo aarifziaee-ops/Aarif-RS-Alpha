@@ -680,6 +680,33 @@ export function isStrategyPassed(result: ScanResult, strategy: string): boolean 
   }
 }
 
+export const SCANNER_STRATEGIES = [
+  { id: 'athBreakout', name: 'Multi-Year / ATH Breakout', shortName: 'ATH' },
+  { id: 'ep', name: 'Episodic Pivot (EP)', shortName: 'EP' },
+  { id: 'dorseyRs', name: 'Tom Dorsey RS', shortName: 'Dorsey RS' },
+  { id: 'ipoBase', name: 'IPO / Fresh Base', shortName: 'IPO Base' },
+  { id: 'htf', name: 'High Tight Flag (HTF)', shortName: 'HTF' },
+  { id: 'rsBlueSky', name: 'RS Blue Sky', shortName: 'RS Blue Sky' },
+  { id: 'nr7', name: 'Toby Crabel NR7 Breakout', shortName: 'NR7' },
+  { id: 'darvasBox', name: 'Darvas Box Breakout', shortName: 'Darvas Box' },
+  { id: 'kell', name: 'Oliver Kell 10/20', shortName: 'Kell 10/20' },
+  { id: 'connorsRsi', name: 'Larry Connors RSI(2)', shortName: 'RSI(2)' },
+  { id: 'vcp', name: 'Minervini VCP', shortName: 'VCP' },
+  { id: 'insideBar', name: 'Inside Bar', shortName: 'Inside Bar' },
+  { id: 'ema50Pullback', name: '50 EMA Golden Pullback', shortName: '50 EMA' },
+  { id: 'stage2', name: 'Stage 2 Breakout', shortName: 'Stage 2' },
+  { id: 'pocketPivot', name: 'Pocket Pivot', shortName: 'Pocket Pivot' },
+] as const;
+
+export function getMatchedStrategies(result: ScanResult) {
+  if (!result) return [];
+  return SCANNER_STRATEGIES.filter(s => isStrategyPassed(result, s.id));
+}
+
+export function getMatchedStrategyCount(result: ScanResult): number {
+  return getMatchedStrategies(result).length;
+}
+
 /**
  * Determines whether an asset symbol trades in US Dollars ($) vs Indian Rupees (₹) or Pakistani Rupees (₨).
  * US Stocks (e.g. AAPL, NVDA), Crypto (e.g. BTC-USD), Commodities, and US ETFs trade in USD ($).

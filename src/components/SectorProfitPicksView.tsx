@@ -1043,6 +1043,7 @@ export function SectorProfitPicksView({
                   <tr className="border-b border-[#2a2e39] bg-[#1e222d] text-[#848e9c] uppercase font-bold text-[10px] tracking-wider">
                     <th className="py-3 px-4">Symbol / Stock</th>
                     <th className="py-3 px-3">Leading Sector</th>
+                    <th className="py-3 px-3 text-center" title="Number of bottom strategies matched">Strats</th>
                     <th className="py-3 px-3">Winning Strategy</th>
                     <th className="py-3 px-3 text-right">Entry (CMP)</th>
                     <th className="py-3 px-3 text-right">Stop Loss</th>
@@ -1087,6 +1088,25 @@ export function SectorProfitPicksView({
                           <div className="text-[10px] font-mono text-[#848e9c] mt-0.5">
                             Alpha: {pick.parentSector.excessReturnPct >= 0 ? `+${pick.parentSector.excessReturnPct.toFixed(1)}%` : `${pick.parentSector.excessReturnPct.toFixed(1)}%`}
                           </div>
+                        </td>
+
+                        {/* Strats Count */}
+                        <td
+                          className="py-3.5 px-3 text-center font-mono"
+                          title={`Matches ${pick.matchedStrategies.length} strategies: ${pick.matchedStrategies.map(s => s.name).join(', ')}`}
+                        >
+                          <span
+                            className={cn(
+                              "inline-flex items-center justify-center min-w-[26px] px-2 py-0.5 rounded border font-bold text-xs",
+                              pick.matchedStrategies.length >= 3
+                                ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                                : pick.matchedStrategies.length === 2
+                                ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
+                                : "bg-[#1e222d] text-[#d1d4dc] border-[#2a2e39]"
+                            )}
+                          >
+                            {pick.matchedStrategies.length}
+                          </span>
                         </td>
 
                         {/* Strategy */}
