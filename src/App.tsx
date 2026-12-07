@@ -28,8 +28,8 @@
  * Note: Data is fetched via a local Express proxy (`server.ts`) which completely eliminates the CORS errors and "Failed to fetch" issues from free proxies. While the data source is Yahoo Finance (for highly reliable 10-year historical data which NSE does not provide via its public unauth API), it seamlessly analyzes NSE stocks.
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, Edit2, TrendingUp, BarChart2, BookOpen, Trophy, HelpCircle, Zap, ArrowLeft, ExternalLink, Cloud } from 'lucide-react';
-import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getMatchedStrategies } from './lib/types';
+import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, Edit2, TrendingUp, BarChart2, BookOpen, Trophy, HelpCircle, Zap, ArrowLeft, ExternalLink, Cloud, Star } from 'lucide-react';
+import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getMatchedStrategies, getBuyRecommendation } from './lib/types';
 import { runScan } from './lib/scanner';
 import { StockTable } from './components/StockTable';
 import { StockChart } from './components/Chart';
@@ -39,6 +39,7 @@ import { cn } from './components/StockTable';
 import { SectorHeatmap } from './components/SectorHeatmap';
 import { SectorMomentumView } from './components/SectorMomentumView';
 import { SectorProfitPicksView } from './components/SectorProfitPicksView';
+import { TopBuyView } from './components/TopBuyView';
 import { BacktestWorkspace } from './components/BacktestWorkspace';
 import { TradingGuideModal } from './components/TradingGuideModal';
 import { TradeModal } from './components/TradeModal';
@@ -177,7 +178,26 @@ export default function App() {
   const [isNamingWatchlist, setIsNamingWatchlist] = useState(false);
   const [newWatchlistName, setNewWatchlistName] = useState('');
   const [sidebarTab, setSidebarTab] = useState<'scanner' | 'watchlist' | 'calls'>('scanner');
-  const [mainView, setMainView] = useState<'scan' | 'portfolio' | 'analyze' | 'sector_momentum' | 'backtest' | 'sector_picks'>('scan');
+  const [mainView, setMainView] = useState<'scan' | 'top_buy' | 'portfolio' | 'analyze' | 'sector_momentum' | 'backtest' | 'sector_picks'>('scan');
+
+  const topBuyCount = useMemo(() => {
+    let count = 0;
+    results.forEach(r => {
+      const matched = getMatchedStrategies(r);
+      const primaryStrategy = matched[0]?.id;
+      const entry = r.weeklyClose;
+      let rawSl = r.ema50;
+      if (primaryStrategy && ['ep', 'htf', 'kell', 'insideBar'].includes(primaryStrategy) && r.ema20 > 0 && r.ema20 < entry) {
+        rawSl = r.ema20;
+      }
+      const sl = rawSl > 0 ? rawSl * 0.98 : r.dynamicSl || entry * 0.95;
+      const risk = entry - sl;
+      const riskPct = entry > 0 && risk > 0 ? (risk / entry) * 100 : (r.riskPct ?? 5);
+      const rec = getBuyRecommendation({ ...r, riskPct });
+      if (rec.buy === 'YES' && matched.length >= 2 && riskPct <= 5.0) count++;
+    });
+    return count;
+  }, [results]);
   const [sectorMomentumMarket, setSectorMomentumMarket] = useState<'in' | 'us' | 'crypto'>('in');
   const [backtestSymbol, setBacktestSymbol] = useState<string>('RELIANCE.NS');
   const [backtestStrategy, setBacktestStrategy] = useState<string>('insideBar');
@@ -499,16 +519,16 @@ export default function App() {
     if (filteredResults.length === 0) return;
     
     // Define headers
-    const headers = ['Symbol', 'Name', 'Sector', 'Close Price', 'Matched Strategies Count', 'Matched Strategies', 'Target', 'SL', 'Risk %', 'R:R Ratio', 'Strategy Passed', 'EMA 20', 'EMA 50', 'EMA 200', 'RS Value'];
+    const headers = ['Symbol', 'Name', 'Sector', 'Close Price', 'Matched Strategies Count', 'Matched Strategies', 'Target', 'SL', 'Risk %', 'Buy Recommendation', 'Recommendation Reason', 'Strategy Passed', 'EMA 20', 'EMA 50', 'EMA 200', 'RS Value'];
     
     // Map data
     const rows = filteredResults.map(r => {
       const isPassed = isStrategyPassed(r, strategy);
       const matched = getMatchedStrategies(r);
+      const buyRec = getBuyRecommendation(r, strategy);
       const riskPct = r.riskPct || 0;
       const sl = r.dynamicSl || 0;
       const target = r.weeklyClose > sl ? r.weeklyClose + ((r.weeklyClose - sl) * 2) : 0;
-      const rr = r.rewardRiskRatio ? r.rewardRiskRatio.toFixed(2) : '2.00';
       
       return [
         r.symbol,
@@ -520,7 +540,8 @@ export default function App() {
         target.toFixed(2),
         sl.toFixed(2),
         riskPct.toFixed(2) + '%',
-        rr,
+        buyRec.buy,
+        buyRec.summary,
         isPassed ? 'YES' : 'NO',
         r.ema20.toFixed(2),
         r.ema50.toFixed(2),
@@ -588,6 +609,28 @@ export default function App() {
               className={cn("px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap", mainView === 'scan' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white hover:bg-[#2a2e39]")}
             >
               Scanner
+            </button>
+            <button
+              id="nav-top-buy"
+              onClick={() => setMainView('top_buy')}
+              className={cn(
+                "px-3 lg:px-3.5 py-1.5 md:py-2 text-[10px] md:text-sm font-black transition-all whitespace-nowrap border-l border-[#2a2e39] flex items-center gap-1.5",
+                mainView === 'top_buy'
+                  ? "bg-[#ffaa00] text-black font-extrabold shadow-md"
+                  : "text-[#ffaa00] hover:text-white hover:bg-[#2a2e39]"
+              )}
+              title="Dedicated tab for ⭐ Top Buy & BUY: YES stocks"
+            >
+              <Star className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span>Top Buy</span>
+              {results.length > 0 && (
+                <span className={cn(
+                  "text-[10px] font-mono px-1.5 py-0.2 rounded-full",
+                  mainView === 'top_buy' ? "bg-black/20 text-black" : "bg-[#ffaa00]/20 text-[#ffaa00]"
+                )}>
+                  {topBuyCount}
+                </span>
+              )}
             </button>
             <button 
               id="nav-sector-picks"
@@ -832,6 +875,24 @@ export default function App() {
                       <span>Stock Scanner</span>
                     </div>
                     <span className="text-[10px] font-mono opacity-80">{results.length} stocks</span>
+                  </button>
+
+                  <button
+                    onClick={() => { setMainView('top_buy'); setMobileMenuOpen(false); }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-all",
+                      mainView === 'top_buy'
+                        ? "bg-[#ffaa00] text-black font-extrabold shadow-md"
+                        : "bg-[#171b26] text-[#ffaa00] hover:bg-[#1e222d]"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Star className="w-4 h-4 fill-current" />
+                      <span>⭐ Top Buy Ready</span>
+                    </div>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/30 font-bold">
+                      {topBuyCount} picks
+                    </span>
                   </button>
 
                   <button
@@ -1203,6 +1264,7 @@ export default function App() {
                      const cSym = isDollarSymbol(r.symbol) ? '$' : '₹';
                      const matched = getMatchedStrategies(r);
                      const matchedTooltip = `Matches ${matched.length} ${matched.length === 1 ? 'strategy' : 'strategies'}: ${matched.map(s => s.name).join(', ')}`;
+                     const buyRec = getBuyRecommendation(r, strategy);
                      
                      return (
                       <div key={r.symbol} className="bg-[#1e222d] p-3 rounded border border-[#2a2e39] flex flex-col gap-2">
@@ -1222,7 +1284,17 @@ export default function App() {
                             >
                               {matched.length} {matched.length === 1 ? 'Strat' : 'Strats'}
                             </span>
-                            <span className="bg-[#00ff9d]/20 text-[#00ff9d] px-2 py-0.5 rounded text-[9px] tracking-wider font-bold">BUY</span>
+                            <span
+                              title={buyRec.summary}
+                              className={cn(
+                                "px-2 py-0.5 rounded text-[9px] tracking-wider font-black border",
+                                buyRec.buy === 'YES'
+                                  ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                                  : "bg-[#f44336]/15 text-[#f44336] border-[#f44336]/30"
+                              )}
+                            >
+                              BUY: {buyRec.buy}
+                            </span>
                           </div>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-[#b2b5be]">
@@ -1231,7 +1303,9 @@ export default function App() {
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-[#b2b5be]">
                           <span className="text-[#f44336]">SL: {cSym}{sl.toFixed(2)}</span>
-                          <span className="text-[#848e9c]">1:{(rewardPct/riskPct).toFixed(1)} RR</span>
+                          <span className={cn("font-mono font-bold", riskPct < 5 ? "text-[#00ff9d]" : riskPct > 10 ? "text-[#f44336]" : "text-[#848e9c]")}>
+                            Risk: {riskPct.toFixed(1)}%
+                          </span>
                         </div>
                       </div>
                      );
@@ -1239,7 +1313,7 @@ export default function App() {
                 )}
                 {filteredResults.length > 0 && (
                    <div className="text-[9px] text-[#848e9c] text-center mt-2 px-2 leading-relaxed">
-                     Showing top {Math.min(15, filteredResults.filter(r => isStrategyPassed(r, strategy)).length)} calls based on selected strategy. SL is dynamically buffered below key support logic. Target assumes 1:2 R:R.
+                     Showing top {Math.min(15, filteredResults.filter(r => isStrategyPassed(r, strategy)).length)} calls based on selected strategy. BUY: YES requires controlled risk (≤8%), uptrend (50/200 EMA), positive RS, and strategy confluence.
                    </div>
                 )}
               </div>
@@ -1399,7 +1473,29 @@ export default function App() {
         {/* Main Content Grid */}
         <main className="flex-1 flex flex-col min-w-0">
           
-          {mainView === 'portfolio' ? (
+          {mainView === 'top_buy' ? (
+             <TopBuyView
+               results={results}
+               scanning={scanning}
+               progress={progress}
+               market={market}
+               watchlist={watchlist}
+               onRunScan={() => handleScan()}
+               onSelectStock={(stock) => {
+                 setSelectedStock(stock);
+                 setSearchQuery(stock.symbol);
+                 setMainView('scan');
+               }}
+               onToggleWatchlist={toggleWatchlist}
+               onBuyStock={(symbol, price) => setTradeModalStock({ symbol, price })}
+               onBacktestStock={(symbol, strat) => {
+                 setBacktestSymbol(symbol);
+                 setBacktestStrategy(strat);
+                 setMainView('backtest');
+               }}
+               onOpenScanner={() => setMainView('scan')}
+             />
+          ) : mainView === 'portfolio' ? (
              <Portfolio 
                initialMarket={market}
                onTrade={(symbol) => {
@@ -1694,20 +1790,34 @@ export default function App() {
                   <span className="text-xs sm:text-sm font-bold text-white uppercase truncate max-w-[120px] sm:max-w-none">{selectedStock.name} <span className="text-[10px] text-[#848e9c] font-normal tracking-wide ml-1">{scannerTimeframe === '1W' ? 'Weekly' : 'Daily'}</span></span>
                   {(() => {
                     const matched = getMatchedStrategies(selectedStock);
+                    const buyRec = getBuyRecommendation(selectedStock, strategy);
                     return (
-                      <span
-                        title={matched.length > 0 ? `Matches ${matched.length} strategies: ${matched.map(s => s.name).join(', ')}` : 'Matches 0 strategies'}
-                        className={cn(
-                          "text-[10px] font-mono font-bold px-2 py-0.5 rounded border",
-                          matched.length >= 3
-                            ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
-                            : matched.length === 2
-                            ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
-                            : "bg-[#1e222d] text-[#b2b5be] border-[#2a2e39]"
-                        )}
-                      >
-                        {matched.length} {matched.length === 1 ? 'Strategy' : 'Strategies'}
-                      </span>
+                      <>
+                        <span
+                          title={matched.length > 0 ? `Matches ${matched.length} strategies: ${matched.map(s => s.name).join(', ')}` : 'Matches 0 strategies'}
+                          className={cn(
+                            "text-[10px] font-mono font-bold px-2 py-0.5 rounded border",
+                            matched.length >= 3
+                              ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                              : matched.length === 2
+                              ? "bg-[#2962ff]/20 text-[#60a5fa] border-[#2962ff]/40"
+                              : "bg-[#1e222d] text-[#b2b5be] border-[#2a2e39]"
+                          )}
+                        >
+                          {matched.length} {matched.length === 1 ? 'Strategy' : 'Strategies'}
+                        </span>
+                        <span
+                          title={buyRec.summary}
+                          className={cn(
+                            "text-[10px] font-mono font-black px-2 py-0.5 rounded border",
+                            buyRec.buy === 'YES'
+                              ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                              : "bg-[#f44336]/15 text-[#f44336] border-[#f44336]/30"
+                          )}
+                        >
+                          BUY: {buyRec.buy}
+                        </span>
+                      </>
                     );
                   })()}
                   <div className="hidden sm:flex gap-3 text-[10px] font-mono">
@@ -1899,7 +2009,24 @@ export default function App() {
           )}
         >
           <Search className="w-4 h-4" />
-          <span className="text-[10px] font-bold">Scan</span>
+          <span className="text-[9px] font-bold">Scan</span>
+        </button>
+
+        <button
+          id="mobile-nav-top-buy"
+          onClick={() => setMainView('top_buy')}
+          className={cn(
+            "flex-1 flex flex-col items-center justify-center py-1 rounded transition-colors gap-0.5 relative",
+            mainView === 'top_buy' ? "text-[#ffaa00] font-black" : "text-[#848e9c] hover:text-[#ffaa00]"
+          )}
+        >
+          <Star className={cn("w-4 h-4 text-[#ffaa00]", mainView === 'top_buy' && "fill-current")} />
+          <span className="text-[9px] font-bold">Top Buy</span>
+          {topBuyCount > 0 && (
+            <span className="absolute top-0.5 right-1.5 bg-[#ffaa00] text-black text-[8px] font-mono font-black px-1 rounded-full leading-tight">
+              {topBuyCount}
+            </span>
+          )}
         </button>
 
         <button

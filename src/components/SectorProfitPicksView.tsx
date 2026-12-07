@@ -36,7 +36,8 @@ import {
   CRYPTO_SECTOR_NAMES,
   isDollarSymbol,
   getCurrencySymbol,
-  isStrategyPassed
+  isStrategyPassed,
+  getBuyRecommendation
 } from '../lib/types';
 import { runScan } from '../lib/scanner';
 import { cn } from './StockTable';
@@ -487,7 +488,11 @@ export function SectorProfitPicksView({
       .sort((a, b) => {
         if (sortBy === 'profit') return b.profitPotentialPct - a.profitPotentialPct;
         if (sortBy === 'conviction') return b.convictionScore - a.convictionScore;
-        if (sortBy === 'rr') return b.rewardRiskRatio - a.rewardRiskRatio;
+        if (sortBy === 'rr') {
+          const recA = getBuyRecommendation({ ...a.stock, riskPct: a.riskPct }, a.topStrategy.id);
+          const recB = getBuyRecommendation({ ...b.stock, riskPct: b.riskPct }, b.topStrategy.id);
+          return ((recB.buy === 'YES' ? 1000 : 0) + recB.score) - ((recA.buy === 'YES' ? 1000 : 0) + recA.score);
+        }
         if (sortBy === 'change') return b.stock.todayChange - a.stock.todayChange;
         return 0;
       });
@@ -747,7 +752,7 @@ export function SectorProfitPicksView({
             >
               <option value="profit">Sort: Highest Profit %</option>
               <option value="conviction">Sort: Conviction Score</option>
-              <option value="rr">Sort: Risk-Reward (R:R)</option>
+              <option value="rr">Sort: Buy Recommendation (YES)</option>
               <option value="change">Sort: Today's Change %</option>
             </select>
 
@@ -854,7 +859,7 @@ export function SectorProfitPicksView({
               </span>
               <span className="hidden sm:inline-block text-[#2a2e39]">|</span>
               <span className="hidden sm:flex items-center gap-1.5">
-                <span>Avg. Risk-Reward: <strong className="text-white font-mono">1 : {(displayedPicks.reduce((acc, p) => acc + p.rewardRiskRatio, 0) / displayedPicks.length).toFixed(1)}</strong></span>
+                <span>Buy Ready (YES): <strong className="text-[#00ff9d] font-mono">{displayedPicks.filter(p => getBuyRecommendation({ ...p.stock, riskPct: p.riskPct }, p.topStrategy.id).buy === 'YES').length} / {displayedPicks.length}</strong></span>
               </span>
             </div>
           </div>
@@ -1050,7 +1055,7 @@ export function SectorProfitPicksView({
                     <th className="py-3 px-3 text-right">Target 1</th>
                     <th className="py-3 px-3 text-right">Target 2</th>
                     <th className="py-3 px-3 text-center">Profit Potential</th>
-                    <th className="py-3 px-3 text-center">R:R</th>
+                    <th className="py-3 px-3 text-center" title="Buy recommendation based on all criteria">Buy?</th>
                     <th className="py-3 px-3 text-center">Conviction</th>
                     <th className="py-3 px-4 text-right">Action</th>
                   </tr>
@@ -1154,10 +1159,24 @@ export function SectorProfitPicksView({
                           </span>
                         </td>
 
-                        {/* R:R */}
-                        <td className="py-3.5 px-3 text-center font-mono font-bold text-white">
-                          1 : {pick.rewardRiskRatio}
-                        </td>
+                        {/* Buy Recommendation */}
+                        {(() => {
+                          const buyRec = getBuyRecommendation({ ...pick.stock, riskPct: pick.riskPct }, pick.topStrategy.id);
+                          return (
+                            <td className="py-3.5 px-3 text-center font-mono font-bold" title={buyRec.summary}>
+                              <span
+                                className={cn(
+                                  "inline-flex items-center justify-center min-w-[44px] px-2 py-0.5 rounded border font-black text-xs",
+                                  buyRec.buy === 'YES'
+                                    ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                                    : "bg-[#f44336]/15 text-[#f44336] border-[#f44336]/30"
+                                )}
+                              >
+                                {buyRec.buy}
+                              </span>
+                            </td>
+                          );
+                        })()}
 
                         {/* Conviction */}
                         <td className="py-3.5 px-3 text-center">

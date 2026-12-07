@@ -707,6 +707,118 @@ export function getMatchedStrategyCount(result: ScanResult): number {
   return getMatchedStrategies(result).length;
 }
 
+export interface BuyRecommendation {
+  buy: 'YES' | 'NO';
+  score: number;
+  passedChecks: string[];
+  failedChecks: string[];
+  summary: string;
+}
+
+export function getBuyRecommendation(result: ScanResult, strategy?: string): BuyRecommendation {
+  if (!result) {
+    return { buy: 'NO', score: 0, passedChecks: [], failedChecks: ['No data'], summary: 'BUY: NO — No data' };
+  }
+
+  const passedChecks: string[] = [];
+  const failedChecks: string[] = [];
+  let score = 0;
+
+  const matchedCount = getMatchedStrategyCount(result);
+  const strategyPassed = strategy ? isStrategyPassed(result, strategy) : matchedCount > 0;
+  const rsOutperforming = result.rsValue > result.rsEma;
+  const above50 = result.ema50 > 0 ? result.weeklyClose > result.ema50 : true;
+  const above200 = result.ema200 > 0 ? result.weeklyClose > result.ema200 : true;
+  const trendAligned = above50 && above200;
+
+  let riskPct = result.riskPct;
+  if (riskPct == null && result.weeklyClose > 0 && result.ema50 > 0) {
+    const rawSl = (strategy && ['ep', 'htf', 'kell', 'insideBar'].includes(strategy) && result.ema20 > 0 && result.ema20 < result.weeklyClose)
+      ? result.ema20
+      : result.ema50;
+    const sl = rawSl * 0.98;
+    riskPct = ((result.weeklyClose - sl) / result.weeklyClose) * 100;
+  }
+
+  const riskControlled = riskPct != null && riskPct > 0 && riskPct <= 8.0;
+  const tightRisk = riskPct != null && riskPct > 0 && riskPct <= 5.0;
+  const healthyDay = result.todayChange > -4.0;
+  const goodConfluence = matchedCount >= 2 || (matchedCount === 1 && tightRisk && result.todayChange >= 0);
+
+  if (strategyPassed) {
+    passedChecks.push('✔ Passes selected strategy');
+    score += 25;
+  } else {
+    failedChecks.push('✖ Fails selected strategy');
+  }
+
+  if (matchedCount >= 3) {
+    passedChecks.push(`✔ High confluence (${matchedCount} strategies)`);
+    score += 25;
+  } else if (matchedCount === 2) {
+    passedChecks.push('✔ Multi-strategy match (2 strategies)');
+    score += 20;
+  } else if (matchedCount === 1 && tightRisk && result.todayChange >= 0) {
+    passedChecks.push('✔ 1 strategy + tight risk & green momentum');
+    score += 12;
+  } else {
+    failedChecks.push(`✖ Low confluence (${matchedCount} ${matchedCount === 1 ? 'strategy' : 'strategies'})`);
+  }
+
+  if (rsOutperforming) {
+    passedChecks.push('✔ RS outperforming benchmark');
+    score += 15;
+  } else {
+    failedChecks.push('✖ RS underperforming benchmark');
+  }
+
+  if (trendAligned) {
+    passedChecks.push('✔ Above 50 & 200 EMA uptrend');
+    score += 15;
+  } else {
+    failedChecks.push('✖ Below key 50/200 EMA trend');
+  }
+
+  if (tightRisk) {
+    passedChecks.push(`✔ Tight risk (${riskPct!.toFixed(1)}% ≤ 5%)`);
+    score += 15;
+  } else if (riskControlled) {
+    passedChecks.push(`✔ Controlled risk (${riskPct!.toFixed(1)}% ≤ 8%)`);
+    score += 10;
+  } else {
+    const rText = riskPct != null ? `${riskPct.toFixed(1)}%` : 'N/A';
+    failedChecks.push(`✖ Extended/high risk (${rText} > 8%)`);
+  }
+
+  if (healthyDay) {
+    if (result.todayChange > 0) {
+      passedChecks.push(`✔ Positive price action (+${result.todayChange.toFixed(2)}%)`);
+      score += 5;
+    } else {
+      passedChecks.push(`✔ Stable price action (${result.todayChange.toFixed(2)}%)`);
+      score += 2;
+    }
+  } else {
+    failedChecks.push(`✖ Heavy selling today (${result.todayChange.toFixed(2)}%)`);
+  }
+
+  const isBuyYes =
+    strategyPassed &&
+    rsOutperforming &&
+    trendAligned &&
+    riskControlled &&
+    healthyDay &&
+    goodConfluence;
+
+  const buy: 'YES' | 'NO' = isBuyYes ? 'YES' : 'NO';
+  const summary =
+    buy === 'YES'
+      ? `BUY: YES (${score}/100) — ${passedChecks.join(' | ')}`
+      : `BUY: NO (${score}/100) — ${failedChecks.join(' | ')}${passedChecks.length ? ' || Passed: ' + passedChecks.join(' | ') : ''}`;
+
+  return { buy, score, passedChecks, failedChecks, summary };
+}
+
 /**
  * Determines whether an asset symbol trades in US Dollars ($) vs Indian Rupees (₹) or Pakistani Rupees (₨).
  * US Stocks (e.g. AAPL, NVDA), Crypto (e.g. BTC-USD), Commodities, and US ETFs trade in USD ($).

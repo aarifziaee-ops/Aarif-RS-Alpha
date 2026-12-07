@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronUp, ChevronDown, ArrowRight, Plus, BarChart2, LayoutGrid, List } from 'lucide-react';
-import { ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getCurrencySymbol, getMatchedStrategies, getMatchedStrategyCount } from '../lib/types';
+import { ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getCurrencySymbol, getMatchedStrategies, getMatchedStrategyCount, getBuyRecommendation } from '../lib/types';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -19,7 +19,7 @@ interface StockTableProps {
   onBacktestStock?: (stock: ScanResult) => void;
 }
 
-type SortKey = 'name' | 'weeklyClose' | 'strategyCount' | 'rsValue' | 'emaBullish' | 'rsPositive' | 'todayChange' | 'volume' | 'riskPct' | 'rewardRiskRatio';
+type SortKey = 'name' | 'weeklyClose' | 'strategyCount' | 'rsValue' | 'emaBullish' | 'rsPositive' | 'todayChange' | 'volume' | 'riskPct' | 'buyRec';
 
 type SortState = {
   key: SortKey;
@@ -44,9 +44,11 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
        valB = valB ?? Infinity;
     }
     
-    if (sort.key === 'rewardRiskRatio') {
-       valA = valA ?? 0;
-       valB = valB ?? 0;
+    if (sort.key === 'buyRec') {
+       const recA = getBuyRecommendation(a, strategy);
+       const recB = getBuyRecommendation(b, strategy);
+       valA = (recA.buy === 'YES' ? 1000 : 0) + recA.score;
+       valB = (recB.buy === 'YES' ? 1000 : 0) + recB.score;
     }
 
     if (sort.key === 'emaBullish') {
@@ -113,12 +115,13 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
           {sorted.map(result => {
             const isSelected = selectedSymbol === result.symbol;
             const passed = isStrategyPassed(result, strategy);
-            const isHighConviction = passed && (result.riskPct ?? Infinity) <= 4.5 && (result.rewardRiskRatio ?? 0) >= 2.5;
             const matchedStrategies = getMatchedStrategies(result);
             const matchedCount = matchedStrategies.length;
             const matchedTooltip = matchedCount > 0
               ? `Matches ${matchedCount} ${matchedCount === 1 ? 'strategy' : 'strategies'}: ${matchedStrategies.map(s => s.name).join(', ')}`
               : 'Matches 0 strategies';
+            const buyRec = getBuyRecommendation(result, strategy);
+            const isTopPick = buyRec.buy === 'YES' && matchedCount >= 2 && (result.riskPct ?? Infinity) <= 5.0;
 
             return (
               <div
@@ -128,7 +131,7 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                   "p-3 rounded-lg border transition-all cursor-pointer relative",
                   isSelected 
                     ? "bg-[#1e222d] border-[#2962ff]" 
-                    : isHighConviction 
+                    : isTopPick 
                     ? "bg-[#1e222d]/90 border-[#ffaa00]/40 shadow-sm" 
                     : "bg-[#171b26] border-[#2a2e39] hover:border-[#848e9c]/30"
                 )}
@@ -160,9 +163,9 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                         >
                           {matchedCount} {matchedCount === 1 ? 'Strat' : 'Strats'}
                         </span>
-                        {isHighConviction && (
+                        {isTopPick && (
                           <span className="text-[9px] bg-[#ffaa00]/20 text-[#ffaa00] px-1.5 py-0.2 rounded font-mono font-bold border border-[#ffaa00]/30">
-                            ⭐ HIGH R:R
+                            ⭐ TOP BUY
                           </span>
                         )}
                       </div>
@@ -201,10 +204,10 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                       {result.riskPct ? result.riskPct.toFixed(1) + '%' : '-'}
                     </span>
                   </div>
-                  <div className="bg-[#131722]/60 rounded p-1">
-                    <span className="text-[9px] uppercase text-[#848e9c] block font-sans">Reward:Risk</span>
-                    <span className={cn("font-bold", result.rewardRiskRatio && result.rewardRiskRatio >= 2 ? "text-[#00ff9d]" : "text-white")}>
-                      {result.rewardRiskRatio ? `1 : ${result.rewardRiskRatio.toFixed(1)}` : '-'}
+                  <div className="bg-[#131722]/60 rounded p-1" title={buyRec.summary}>
+                    <span className="text-[9px] uppercase text-[#848e9c] block font-sans">Buy?</span>
+                    <span className={cn("font-black tracking-wide", buyRec.buy === 'YES' ? "text-[#00ff9d]" : "text-[#f44336]")}>
+                      {buyRec.buy}
                     </span>
                   </div>
                   <div className="bg-[#131722]/60 rounded p-1">
@@ -272,8 +275,8 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
               <th className="p-2.5 sm:p-3 font-medium cursor-pointer hover:text-white transition-colors text-right" onClick={() => handleSort('riskPct')}>
                  <div className="flex items-center justify-end gap-1">Risk % <SortIcon colKey="riskPct" /></div>
               </th>
-              <th className="p-2.5 sm:p-3 font-medium cursor-pointer hover:text-white transition-colors text-right" onClick={() => handleSort('rewardRiskRatio')}>
-                 <div className="flex items-center justify-end gap-1">R:R <SortIcon colKey="rewardRiskRatio" /></div>
+              <th className="p-2.5 sm:p-3 font-medium cursor-pointer hover:text-white transition-colors text-center" onClick={() => handleSort('buyRec')} title="Buy recommendation based on Strategy, Confluence, RS, Trend, Risk % & Momentum">
+                 <div className="flex items-center justify-center gap-1">Buy? <SortIcon colKey="buyRec" /></div>
               </th>
               <th className="p-2.5 sm:p-3 font-medium text-right">
                 Action
@@ -284,12 +287,13 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
             {sorted.map(result => {
               const isSelected = selectedSymbol === result.symbol;
               const passed = isStrategyPassed(result, strategy);
-              const isHighConviction = passed && (result.riskPct ?? Infinity) <= 4.5 && (result.rewardRiskRatio ?? 0) >= 2.5;
               const matchedStrategies = getMatchedStrategies(result);
               const matchedCount = matchedStrategies.length;
               const matchedTooltip = matchedCount > 0
                 ? `Matches ${matchedCount} ${matchedCount === 1 ? 'strategy' : 'strategies'}: ${matchedStrategies.map(s => s.name).join(', ')}`
                 : 'Matches 0 strategies';
+              const buyRec = getBuyRecommendation(result, strategy);
+              const isTopPick = buyRec.buy === 'YES' && matchedCount >= 2 && (result.riskPct ?? Infinity) <= 5.0;
 
               return (
                 <tr 
@@ -297,10 +301,10 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                   onClick={() => onSelect(result)}
                   className={cn(
                     "cursor-pointer transition-colors",
-                    isSelected ? "bg-[#1e222d]" : (isHighConviction ? "bg-[#ffaa00]/10 hover:bg-[#ffaa00]/20" : "bg-[#171b26] hover:bg-[#1e222d]")
+                    isSelected ? "bg-[#1e222d]" : (isTopPick ? "bg-[#ffaa00]/10 hover:bg-[#ffaa00]/20" : "bg-[#171b26] hover:bg-[#1e222d]")
                   )}
                 >
-                  <td className="p-2.5 sm:p-3 font-bold border-l-2" style={{ borderLeftColor: passed ? (isHighConviction ? '#ffaa00' : '#00ff9d') : 'transparent' }}>
+                  <td className="p-2.5 sm:p-3 font-bold border-l-2" style={{ borderLeftColor: passed ? (isTopPick ? '#ffaa00' : '#00ff9d') : 'transparent' }}>
                     <div className="flex items-start gap-2">
                       <button 
                         onClick={(e) => { e.stopPropagation(); onToggleWatchlist?.(result); }}
@@ -316,7 +320,7 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                               🌙 HALAL
                             </span>
                           )}
-                          {isHighConviction && <span className="text-[10px] bg-[#ffaa00]/20 text-[#ffaa00] px-1.5 py-0.5 rounded font-mono border border-[#ffaa00]/30 shadow-[#ffaa00]/20 shadow-sm" title="High Conviction Setup">⭐ HIGH R:R</span>}
+                          {isTopPick && <span className="text-[10px] bg-[#ffaa00]/20 text-[#ffaa00] px-1.5 py-0.5 rounded font-mono border border-[#ffaa00]/30 shadow-[#ffaa00]/20 shadow-sm" title={buyRec.summary}>⭐ TOP BUY</span>}
                         </div>
                       </div>
                     </div>
@@ -356,9 +360,16 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                        {result.riskPct ? result.riskPct.toFixed(1) + '%' : '-'}
                      </span>
                   </td>
-                  <td className="p-2.5 sm:p-3 text-right font-mono text-xs sm:text-sm font-semibold">
-                     <span className={cn("px-2 py-0.5 rounded", result.rewardRiskRatio && result.rewardRiskRatio >= 2 ? "bg-[#00ff9d]/20 text-[#00ff9d]" : "bg-[#1e222d] text-[#848e9c]")}>
-                       {result.rewardRiskRatio ? result.rewardRiskRatio.toFixed(1) : '-'}
+                  <td className="p-2.5 sm:p-3 text-center font-mono text-xs sm:text-sm font-bold" title={buyRec.summary}>
+                     <span
+                       className={cn(
+                         "inline-flex items-center justify-center min-w-[44px] px-2 py-0.5 rounded border font-black tracking-wide",
+                         buyRec.buy === 'YES'
+                           ? "bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40"
+                           : "bg-[#f44336]/15 text-[#f44336] border-[#f44336]/30"
+                       )}
+                     >
+                       {buyRec.buy}
                      </span>
                   </td>
                   <td className="p-2.5 sm:p-3 text-right">
