@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+test_api.mjs
+test_prod.js
+grep_out.txt
