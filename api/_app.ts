@@ -39,11 +39,14 @@ function resolveSymbol(symbol: string): string {
 
 // Simple bounded in-memory caches to avoid hitting Yahoo Finance rate limits
 const MAX_CACHE_ENTRIES = 250;
+const MAX_SHARIAH_ENTRIES = 900;
 const cache = new Map<string, any>();
 const momentumCache = new Map<string, { data: any; expiry: number }>();
+const shariahCache = new Map<string, { data: any; expiry: number }>();
+const analyzeCache = new Map<string, { result: string; expiry: number }>();
 
-function setBoundedCache<T>(store: Map<string, T>, key: string, value: T) {
-  if (store.size >= MAX_CACHE_ENTRIES) {
+function setBoundedCache<T>(store: Map<string, T>, key: string, value: T, maxEntries = MAX_CACHE_ENTRIES) {
+  if (store.size >= maxEntries) {
     const oldestKey = store.keys().next().value;
     if (oldestKey !== undefined) {
       store.delete(oldestKey);
@@ -607,10 +610,179 @@ export function createApiApp() {
     }
   });
 
+  async function fetchShariahMetrics(rawSymbols: string[]) {
+    const cleanSymbols = Array.from(new Set(rawSymbols.map((s) => s.trim().toUpperCase()).filter(Boolean))).slice(0, 30);
+    const out: Record<string, any> = {};
+    const toFetch: string[] = [];
+
+    const now = Date.now();
+    for (const sym of cleanSymbols) {
+      const resolved = resolveSymbol(sym);
+      const cached = shariahCache.get(resolved);
+      if (cached && cached.expiry > now) {
+        out[sym] = cached.data;
+        out[resolved] = cached.data;
+      } else {
+        toFetch.push(sym);
+      }
+    }
+
+    const extractMetrics = (sym: string, resolved: string, resObj: any) => {
+      const profile = resObj?.assetProfile || {};
+      const fin = resObj?.financialData || {};
+      const summary = resObj?.summaryDetail || {};
+      const priceMod = resObj?.price || {};
+      const bs = resObj?.balanceSheetHistory?.balanceSheetStatements?.[0] || {};
+      const inc = resObj?.incomeStatementHistory?.incomeStatementHistory?.[0] || {};
+
+      const marketCap: number | null =
+        typeof summary.marketCap === "number" && summary.marketCap > 0
+          ? summary.marketCap
+          : typeof priceMod.marketCap === "number" && priceMod.marketCap > 0
+            ? priceMod.marketCap
+            : null;
+
+      const bsDebt =
+        typeof bs.shortLongTermDebt === "number" || typeof bs.longTermDebt === "number"
+          ? (Number(bs.shortLongTermDebt) || 0) + (Number(bs.longTermDebt) || 0)
+          : null;
+      const totalDebt: number | null =
+        typeof fin.totalDebt === "number" ? fin.totalDebt : bsDebt;
+
+      const bsCash =
+        typeof bs.cash === "number" || typeof bs.shortTermInvestments === "number"
+          ? (Number(bs.cash) || 0) + (Number(bs.shortTermInvestments) || 0)
+          : null;
+      const totalCash: number | null =
+        typeof fin.totalCash === "number" ? fin.totalCash : bsCash;
+
+      const totalRevenue: number | null =
+        typeof fin.totalRevenue === "number"
+          ? fin.totalRevenue
+          : typeof inc.totalRevenue === "number"
+            ? inc.totalRevenue
+            : null;
+
+      // Yahoo often omits separate interestIncome; totalOtherIncomeExpenseNet (when positive) is a conservative proxy
+      const rawNonOpIncome =
+        typeof inc.interestIncome === "number"
+          ? Math.max(0, inc.interestIncome)
+          : typeof inc.totalOtherIncomeExpenseNet === "number" && inc.totalOtherIncomeExpenseNet > 0
+            ? inc.totalOtherIncomeExpenseNet
+            : 0;
+
+      const debtRatioPct =
+        marketCap && totalDebt !== null ? Number(((totalDebt / marketCap) * 100).toFixed(2)) : null;
+      const cashRatioPct =
+        marketCap && totalCash !== null ? Number(((totalCash / marketCap) * 100).toFixed(2)) : null;
+      const nonHalalIncomePct =
+        totalRevenue && totalRevenue > 0 ? Number(((rawNonOpIncome / totalRevenue) * 100).toFixed(2)) : null;
+
+      const hasFinancialData = debtRatioPct !== null && cashRatioPct !== null;
+
+      return {
+        symbol: sym,
+        resolvedSymbol: resolved,
+        sector: profile.sector || "",
+        industry: profile.industry || "",
+        marketCap,
+        totalDebt,
+        totalCash,
+        totalRevenue,
+        debtRatioPct,
+        cashRatioPct,
+        nonHalalIncomePct: nonHalalIncomePct ?? 0,
+        hasFinancialData,
+        fetchedAt: Date.now(),
+      };
+    };
+
+    await Promise.all(
+      toFetch.map(async (rawSym) => {
+        const resolved = resolveSymbol(rawSym);
+        try {
+          let result: any = null;
+          try {
+            result = await yahooFinance.quoteSummary(
+              resolved,
+              {
+                modules: [
+                  "assetProfile",
+                  "financialData",
+                  "summaryDetail",
+                  "price",
+                  "balanceSheetHistory",
+                  "incomeStatementHistory",
+                ],
+              },
+              { validateResult: false }
+            );
+          } catch {
+            result = await yahooFinance.quoteSummary(
+              resolved,
+              {
+                modules: ["assetProfile", "financialData", "summaryDetail", "price"],
+              },
+              { validateResult: false }
+            );
+          }
+
+          if (result) {
+            const metrics = extractMetrics(rawSym, resolved, result);
+            setBoundedCache(
+              shariahCache,
+              resolved,
+              { data: metrics, expiry: Date.now() + 24 * 60 * 60 * 1000 },
+              MAX_SHARIAH_ENTRIES
+            );
+            out[rawSym] = metrics;
+            out[resolved] = metrics;
+          }
+        } catch {
+          // Skip unavailable symbols gracefully without false-positive Halal status
+        }
+      })
+    );
+
+    return out;
+  }
+
+  app.get("/api/shariah", async (req, res) => {
+    const symbolStr = req.query.symbols as string;
+    if (!symbolStr) return res.status(400).json({ error: "Missing symbols" });
+    try {
+      const data = await fetchShariahMetrics(symbolStr.split(","));
+      return res.json(data);
+    } catch (err: any) {
+      console.warn("[Shariah] Lookup notice:", err?.message || "Notice");
+      return res.json({});
+    }
+  });
+
+  app.post("/api/shariah", async (req, res) => {
+    const rawSymbols = req.body?.symbols;
+    if (!Array.isArray(rawSymbols)) {
+      return res.status(400).json({ error: "Missing or invalid symbols array" });
+    }
+    try {
+      const data = await fetchShariahMetrics(rawSymbols);
+      return res.json(data);
+    } catch (err: any) {
+      console.warn("[Shariah] Batch notice:", err?.message || "Notice");
+      return res.json({});
+    }
+  });
+
   app.post("/api/analyze", async (req, res) => {
     const symbol = req.body?.symbol;
     const type = req.body?.type;
     if (!symbol || !type) return res.status(400).json({ error: "Missing symbol or type" });
+
+    const analyzeKey = `${String(type).toLowerCase()}::${String(symbol).trim().toUpperCase()}::${new Date().toISOString().slice(0, 10)}`;
+    const cachedReport = analyzeCache.get(analyzeKey);
+    if (cachedReport && cachedReport.expiry > Date.now()) {
+      return res.json({ result: cachedReport.result, cached: true });
+    }
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -712,6 +884,13 @@ Format as a Renaissance-style quantitative screening report with a ranked stock 
             throw err;
           }
         }
+      }
+
+      if (response?.text) {
+        setBoundedCache(analyzeCache, analyzeKey, {
+          result: response.text,
+          expiry: Date.now() + 12 * 60 * 60 * 1000,
+        });
       }
 
       return res.json({ result: response?.text });

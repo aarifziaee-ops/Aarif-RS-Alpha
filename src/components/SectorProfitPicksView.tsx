@@ -31,14 +31,18 @@ import {
   SectorMomentumItem,
   ScanResult,
   SECTOR_CONSTITUENTS,
-  INDIAN_SECTOR_NAMES,
-  US_SECTOR_NAMES,
-  CRYPTO_SECTOR_NAMES,
+  NON_HALAL_IN_EXCLUSIONS,
   isDollarSymbol,
   getCurrencySymbol,
   isStrategyPassed,
   getBuyRecommendation
 } from '../lib/types';
+import {
+  evaluateShariahCompliance,
+  prefetchShariahMetrics,
+  ShariahStandard
+} from '../lib/shariah';
+import type { MarketScope } from '../lib/subscription';
 import { runScan } from '../lib/scanner';
 import { cn } from './StockTable';
 
@@ -48,6 +52,11 @@ export interface SectorProfitPicksViewProps {
   onBacktestStock: (symbol: string, strategy: string) => void;
   onOpenGuide: () => void;
   initialMarket?: 'in' | 'us' | 'crypto' | 'halal_in' | 'in_smallmicro';
+  shariahStandard?: ShariahStandard;
+  shariahTick?: number;
+  onChangeShariahStandard?: (std: ShariahStandard) => void;
+  allowedMarkets?: MarketScope[];
+  onRequestUpgrade?: () => void;
 }
 
 export interface WinningStrategyMeta {
@@ -226,11 +235,17 @@ export function SectorProfitPicksView({
   onTradeStock,
   onBacktestStock,
   onOpenGuide,
-  initialMarket = 'in'
+  initialMarket = 'in',
+  shariahStandard = 'tasis',
+  shariahTick = 0,
+  onChangeShariahStandard,
+  allowedMarkets = ['IN', 'US', 'CRYPTO'],
+  onRequestUpgrade
 }: SectorProfitPicksViewProps) {
   const [market, setMarket] = useState<'in' | 'us' | 'crypto' | 'halal_in' | 'in_smallmicro'>(initialMarket);
   const [sectorTimeframe, setSectorTimeframe] = useState<'1mo' | '3mo' | '6mo'>('3mo');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [localShariahTick, setLocalShariahTick] = useState(0);
   
   // Pipeline State
   const [loadingSectors, setLoadingSectors] = useState<boolean>(false);
@@ -304,10 +319,9 @@ export function SectorProfitPicksView({
 
       let symbolsList = Array.from(symbolsToScanSet);
 
-      // Filter for Halal if requested
+      // Pre-exclude non-permissible businesses when scanning Halal IN
       if (market === 'halal_in') {
-        const types = await import('../lib/types');
-        symbolsList = symbolsList.filter(s => types.HALAL_IN_STOCKS.includes(s));
+        symbolsList = symbolsList.filter(s => !NON_HALAL_IN_EXCLUSIONS.has(s.toUpperCase()));
       }
 
       if (symbolsList.length === 0) {
@@ -337,6 +351,12 @@ export function SectorProfitPicksView({
       );
 
       setRawScanResults(scanResults);
+
+      // Prefetch verified Shariah balance-sheet ratios for Indian stocks
+      const indianSyms = scanResults.map(s => s.symbol).filter(sym => sym.endsWith('.NS'));
+      if (indianSyms.length > 0) {
+        await prefetchShariahMetrics(indianSyms, () => setLocalShariahTick(t => t + 1));
+      }
 
       // Step 4: Enrich and filter stocks that pass winning strategies
       const enriched: EnrichedStockPick[] = [];
@@ -456,6 +476,11 @@ export function SectorProfitPicksView({
   const displayedPicks = useMemo(() => {
     return winningPicks
       .filter(item => {
+        if (market === 'halal_in') {
+          const evalRes = evaluateShariahCompliance(item.stock.symbol, shariahStandard, item.stock.sector);
+          if (evalRes.status !== 'PASS') return false;
+        }
+
         // Strategy filter
         if (selectedStrategyFilter === 'top3') {
           if (!item.matchedStrategies.some(s => s.rank <= 3)) return false;
@@ -496,7 +521,7 @@ export function SectorProfitPicksView({
         if (sortBy === 'change') return b.stock.todayChange - a.stock.todayChange;
         return 0;
       });
-  }, [winningPicks, selectedStrategyFilter, selectedSectorFilter, searchQuery, minProfitFilter, sortBy]);
+  }, [winningPicks, market, shariahStandard, shariahTick, localShariahTick, selectedStrategyFilter, selectedSectorFilter, searchQuery, minProfitFilter, sortBy]);
 
   // Extract winning sectors from sectorData
   const activeWinningSectors = useMemo(() => {
@@ -548,24 +573,32 @@ export function SectorProfitPicksView({
                 🇮🇳 Nifty
               </button>
               <button
-                onClick={() => setMarket('us')}
+                onClick={() => {
+                  if (!allowedMarkets.includes('US')) { onRequestUpgrade?.(); return; }
+                  setMarket('us');
+                }}
                 disabled={isBusy}
                 className={cn(
                   "px-2.5 py-1 text-xs font-bold rounded transition-colors",
-                  market === 'us' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white"
+                  market === 'us' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white",
+                  !allowedMarkets.includes('US') && "opacity-60"
                 )}
               >
-                🇺🇸 US S&P
+                {allowedMarkets.includes('US') ? '🇺🇸 US S&P' : '🔒 US S&P'}
               </button>
               <button
-                onClick={() => setMarket('crypto')}
+                onClick={() => {
+                  if (!allowedMarkets.includes('CRYPTO')) { onRequestUpgrade?.(); return; }
+                  setMarket('crypto');
+                }}
                 disabled={isBusy}
                 className={cn(
                   "px-2.5 py-1 text-xs font-bold rounded transition-colors",
-                  market === 'crypto' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white"
+                  market === 'crypto' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white",
+                  !allowedMarkets.includes('CRYPTO') && "opacity-60"
                 )}
               >
-                🪙 Crypto
+                {allowedMarkets.includes('CRYPTO') ? '🪙 Crypto' : '🔒 Crypto'}
               </button>
               <button
                 onClick={() => setMarket('in_smallmicro' as any)}
@@ -590,6 +623,31 @@ export function SectorProfitPicksView({
                 🌙 Halal IN
               </button>
             </div>
+
+            {onChangeShariahStandard && (
+              <div className="flex items-center bg-[#1e222d] border border-[#2a2e39] rounded p-0.5" title="Shariah Screening Standard">
+                <button
+                  type="button"
+                  onClick={() => onChangeShariahStandard('tasis')}
+                  className={cn(
+                    "px-2 py-1 text-[11px] font-bold rounded transition-colors",
+                    shariahStandard === 'tasis' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white"
+                  )}
+                >
+                  TASIS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeShariahStandard('aaoifi')}
+                  className={cn(
+                    "px-2 py-1 text-[11px] font-bold rounded transition-colors",
+                    shariahStandard === 'aaoifi' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white"
+                  )}
+                >
+                  AAOIFI
+                </button>
+              </div>
+            )}
 
             {/* Run Analysis Button */}
             <button

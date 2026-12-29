@@ -28,8 +28,9 @@
  * Note: Data is fetched via a local Express proxy (`server.ts`) which completely eliminates the CORS errors and "Failed to fetch" issues from free proxies. While the data source is Yahoo Finance (for highly reliable 10-year historical data which NSE does not provide via its public unauth API), it seamlessly analyzes NSE stocks.
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, Edit2, TrendingUp, BarChart2, BookOpen, Trophy, HelpCircle, Zap, ArrowLeft, ExternalLink, Cloud, Star } from 'lucide-react';
-import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getMatchedStrategies, getBuyRecommendation } from './lib/types';
+import { Play, Search, AlertCircle, RefreshCw, X, Download, Menu, Plus, Upload, Trash2, TrendingUp, BarChart2, BookOpen, Trophy, HelpCircle, Zap, ArrowLeft, ExternalLink, Cloud, Star, Shield, LogOut, Crown, Lock } from 'lucide-react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { NIFTY_500_SYMBOLS, CRYPTO_SYMBOLS, US_STOCKS, HALAL_US_STOCKS, HALAL_IN_STOCKS, INDIAN_SMALL_MICRO_SYMBOLS, SECTOR_INDICES, PSX_100_SYMBOLS, PSX_KMI_30_HALAL_SYMBOLS, ScanResult, isDollarSymbol, isStrategyPassed, getMatchedStrategies, getBuyRecommendation } from './lib/types';
 import { runScan } from './lib/scanner';
 import { StockTable } from './components/StockTable';
 import { StockChart } from './components/Chart';
@@ -43,15 +44,43 @@ import { TopBuyView } from './components/TopBuyView';
 import { BacktestWorkspace } from './components/BacktestWorkspace';
 import { TradingGuideModal } from './components/TradingGuideModal';
 import { TradeModal } from './components/TradeModal';
+import { AuthGate } from './components/AuthGate';
+import { DisclaimerModal } from './components/DisclaimerModal';
+import { RenewalBanner } from './components/RenewalBanner';
+import { UpgradeScreen } from './components/UpgradeScreen';
+import { AdminPanel } from './components/AdminPanel';
+import { HowToUseView } from './components/HowToUseView';
+import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import { safeFetchJson } from './lib/api';
-import { 
-  subscribeWatchlists, 
-  saveWatchlistToCloud, 
+import {
+  evaluateShariahCompliance,
+  getSavedShariahStandard,
+  prefetchShariahMetrics,
+  saveShariahStandard,
+  type ShariahStandard,
+} from './lib/shariah';
+import { exportTradingViewWatchlist } from './lib/tradingViewExport';
+import {
+  AccessEvaluation,
+  AppSettings,
+  DEFAULT_APP_SETTINGS,
+  ensureUserProfile,
+  evaluateUserAccess,
+  isMarketAllowedForUser,
+  recordAiUsage,
+  subscribeAppSettings,
+  subscribeUserProfile,
+  type UserProfile,
+} from './lib/subscription';
+import {
+  auth,
+  subscribeWatchlists,
+  saveWatchlistToCloud,
   deleteWatchlistFromCloud,
-  subscribeQuotaState, 
+  subscribeQuotaState,
   resetQuotaState,
-  getFirestoreUpgradeUrl, 
-  QuotaState 
+  getFirestoreUpgradeUrl,
+  QuotaState
 } from './lib/firebase';
 
 // High-Profit Strategy list arranged in descending order of profitability based on historical backtesting benchmarks
@@ -92,6 +121,21 @@ export const DEFAULT_STRATEGIES = [
 ];
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [renewalDismissed, setRenewalDismissed] = useState(false);
+  const [shariahStandard, setShariahStandard] = useState<ShariahStandard>(() => getSavedShariahStandard());
+  const [shariahTick, setShariahTick] = useState(0);
+
+  const handleChangeShariahStandard = (std: ShariahStandard) => {
+    setShariahStandard(std);
+    saveShariahStandard(std);
+  };
+
   const [results, setResults] = useState<ScanResult[]>([]);
   const [filteredResults, setFilteredResults] = useState<ScanResult[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -178,7 +222,92 @@ export default function App() {
   const [isNamingWatchlist, setIsNamingWatchlist] = useState(false);
   const [newWatchlistName, setNewWatchlistName] = useState('');
   const [sidebarTab, setSidebarTab] = useState<'scanner' | 'watchlist' | 'calls'>('scanner');
-  const [mainView, setMainView] = useState<'scan' | 'top_buy' | 'portfolio' | 'analyze' | 'sector_momentum' | 'backtest' | 'sector_picks'>('scan');
+  const [mainView, setMainView] = useState<'scan' | 'top_buy' | 'portfolio' | 'analyze' | 'sector_momentum' | 'backtest' | 'sector_picks' | 'how_to_use' | 'admin'>('scan');
+
+  const access: AccessEvaluation = useMemo(
+    () => evaluateUserAccess(user, profile, appSettings),
+    [user, profile, appSettings]
+  );
+
+  // Firebase Auth & Profile subscription
+  useEffect(() => {
+    const unsubSettings = subscribeAppSettings(setAppSettings);
+    const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      try {
+        const prevUid = localStorage.getItem('aarif_active_uid') || '';
+        const nextUid = firebaseUser?.uid || '';
+        if (prevUid && nextUid && prevUid !== nextUid) {
+          // Clear user-cached localStorage when switching Google accounts on a shared browser
+          [
+            'trader_custom_watchlists',
+            'trader_watchlist',
+            'trader_portfolio_in',
+            'trader_portfolio_us',
+            'trader_portfolio_psx',
+            'trader_portfolio',
+          ].forEach((k) => localStorage.removeItem(k));
+        }
+        if (nextUid) {
+          localStorage.setItem('aarif_active_uid', nextUid);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      setUser(firebaseUser);
+      if (firebaseUser) {
+        setProfileLoaded(false);
+        try {
+          await ensureUserProfile(firebaseUser);
+        } catch (err) {
+          console.warn('[Auth] Could not initialize user profile:', err);
+        }
+      } else {
+        setProfile(null);
+        setProfileLoaded(true);
+      }
+      setAuthReady(true);
+    });
+    return () => {
+      unsubSettings();
+      unsubAuth();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    setProfileLoaded(false);
+    const unsubProfile = subscribeUserProfile(user.uid, (p) => {
+      setProfile(p);
+      setProfileLoaded(true);
+    });
+    return () => unsubProfile();
+  }, [user?.uid]);
+
+  // Guard restricted markets & Admin view dynamically
+  useEffect(() => {
+    if (!access.isAdmin && mainView === 'admin') {
+      setMainView('scan');
+    }
+    if (!access.psxVisible && (market === 'psx' || market === 'halal_psx')) {
+      setMarket('stocks');
+    } else if (authReady && user && profileLoaded && access.hasAccess && market !== 'sectors' && market !== 'sector_constituents' && !isMarketAllowedForUser(market, access)) {
+      setMarket('stocks');
+    }
+  }, [access, mainView, market, authReady, user, profileLoaded]);
+
+  const selectMarketSafe = (nextMarket: string) => {
+    if (nextMarket === 'sectors') {
+      setMarket('sectors');
+      setActiveSectorToScan(null);
+      return;
+    }
+    if (!isMarketAllowedForUser(nextMarket, access)) {
+      setShowUpgradeModal(true);
+      return;
+    }
+    setMarket(nextMarket);
+  };
 
   const topBuyCount = useMemo(() => {
     let count = 0;
@@ -237,14 +366,16 @@ export default function App() {
       isRemoteWatchlistUpdateRef.current = false;
       return;
     }
-    // Persist to Cloud Firestore if quota is available
+    if (!authReady || !user?.uid || !access.hasAccess) return;
+    // Persist to per-user Cloud Firestore if quota is available
     watchlists.forEach(wl => {
-      saveWatchlistToCloud(wl);
+      saveWatchlistToCloud(wl, user.uid);
     });
-  }, [watchlists]);
+  }, [watchlists, authReady, user?.uid, access.hasAccess]);
 
-  // Real-time Cloud Firestore listener for Watchlists
+  // Real-time Cloud Firestore listener for per-user Watchlists
   useEffect(() => {
+    if (!authReady || !user?.uid) return;
     const unsub = subscribeWatchlists((cloudLists) => {
       if (cloudLists && cloudLists.length > 0) {
         isRemoteWatchlistUpdateRef.current = true;
@@ -254,9 +385,9 @@ export default function App() {
           items: item.items || []
         })));
       }
-    });
+    }, user.uid);
     return () => unsub();
-  }, []);
+  }, [authReady, user?.uid]);
 
   // Listen for Firestore Quota status (Free Daily Limit exceeded)
   useEffect(() => {
@@ -364,6 +495,12 @@ export default function App() {
       setResults(scanResults);
       setLastUpdated(new Date());
 
+      // Prefetch real balance-sheet Shariah ratios for Indian (.NS) stocks
+      const indianSyms = scanResults.map(r => r.symbol).filter(s => s.endsWith('.NS'));
+      if (indianSyms.length > 0) {
+        prefetchShariahMetrics(indianSyms, () => setShariahTick(t => t + 1));
+      }
+
       // Try adjusting watchlist CMP prices if they were scanned
       setWatchlist(prev => prev.map(w => {
         const found = scanResults.find(r => r.symbol === w.symbol);
@@ -401,7 +538,7 @@ export default function App() {
     const remaining = watchlists.filter(w => w.id !== activeWatchlistId);
     setWatchlists(remaining);
     setActiveWatchlistId(remaining[0]?.id || 'default');
-    deleteWatchlistFromCloud(idToDelete);
+    deleteWatchlistFromCloud(idToDelete, user?.uid);
   };
 
   const handleImportWatchlist = () => {
@@ -458,6 +595,9 @@ export default function App() {
 
   useEffect(() => {
     let filtered = results;
+    if (market === 'halal_in') {
+      filtered = filtered.filter(r => evaluateShariahCompliance(r.symbol, shariahStandard, r.sector).status === 'PASS');
+    }
     if (showOnlyPassed && market !== 'sectors') {
       filtered = filtered.filter(r => isStrategyPassed(r, strategy));
     }
@@ -480,7 +620,7 @@ export default function App() {
     });
 
     setFilteredResults(filtered);
-  }, [results, showOnlyPassed, searchQuery, strategy]);
+  }, [results, showOnlyPassed, searchQuery, strategy, market, shariahStandard, shariahTick]);
 
   // Fetch sectors for filtered results
   useEffect(() => {
@@ -564,6 +704,42 @@ export default function App() {
     link.click();
     document.body.removeChild(link);
   };
+
+  if (!authReady || (user && !profileLoaded)) {
+    return (
+      <div className="min-h-screen w-screen bg-[#0a0c0f] text-[#d1d4dc] flex flex-col items-center justify-center gap-3 p-4">
+        <RefreshCw className="w-6 h-6 text-[#00ff9d] animate-spin" />
+        <p className="text-xs font-mono text-[#848e9c]">Loading Aarif RS Alpha...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <AuthGate whatsappNumber={appSettings.whatsappNumber} supportEmail={appSettings.supportEmail} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (profile && !profile.disclaimerAccepted) {
+    return (
+      <>
+        <DisclaimerModal uid={user.uid} userEmail={profile.email} onAccepted={() => {}} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (profile && !access.hasAccess) {
+    return (
+      <>
+        <UpgradeScreen profile={profile} access={access} settings={appSettings} isHardLock={true} />
+        <OfflineIndicator />
+      </>
+    );
+  }
 
   return (
     <div className="bg-[#0a0c0f] text-[#d1d4dc] font-sans h-screen w-screen overflow-hidden flex flex-col">
@@ -687,14 +863,38 @@ export default function App() {
               onClick={() => setMainView('analyze')}
               className={cn("px-3 lg:px-4 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap border-l border-[#2a2e39]", mainView === 'analyze' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:text-white hover:bg-[#2a2e39]")}
             >
-              F/A & T/A
+              F/A &amp; T/A
             </button>
+            <button
+              id="nav-how-to-use"
+              onClick={() => setMainView('how_to_use')}
+              className={cn(
+                "px-3 lg:px-3.5 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap shrink-0 border-l border-[#2a2e39] flex items-center gap-1.5",
+                mainView === 'how_to_use' ? "bg-[#2962ff] text-white" : "text-[#d1d4dc] hover:text-white hover:bg-[#2a2e39]"
+              )}
+              title="Complete step-by-step guide on how to use every feature in this app"
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#00ff9d]" />
+              <span>How to Use</span>
+            </button>
+            {access.isAdmin && (
+              <button
+                onClick={() => setMainView('admin')}
+                className={cn(
+                  "px-3 lg:px-3.5 py-1.5 md:py-2 text-[10px] md:text-sm font-bold transition-colors whitespace-nowrap border-l border-[#2a2e39] flex items-center gap-1.5",
+                  mainView === 'admin' ? "bg-[#00ff9d] text-black font-extrabold" : "text-[#00ff9d] hover:text-white hover:bg-[#2a2e39]"
+                )}
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span>Admin</span>
+              </button>
+            )}
           </div>
 
           {/* Institutional Workflow Guide button (Desktop) */}
           <button
             onClick={() => setGuideOpen(true)}
-            className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 bg-[#1e222d] hover:bg-[#2a2e39] border border-[#ffaa00]/40 text-[#ffaa00] text-xs font-bold rounded transition-colors shadow-sm shrink-0 mr-2"
+            className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 bg-[#1e222d] hover:bg-[#2a2e39] border border-[#ffaa00]/40 text-[#ffaa00] text-xs font-bold rounded transition-colors shadow-sm shrink-0 mr-1"
             title="Institutional Playbook: How to pick leading sectors and buy breakout stocks"
           >
             <BookOpen className="w-3.5 h-3.5 text-[#ffaa00]" />
@@ -703,76 +903,129 @@ export default function App() {
 
           {/* Desktop Market Selectors */}
           <div className="hidden lg:flex items-center gap-1 bg-[#1e222d] rounded shadow-inner overflow-x-auto scrollbar-hide shrink-0 ml-auto">
-             <button 
-                onClick={() => setMarket('stocks')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'stocks' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+              <button 
+                onClick={() => selectMarketSafe('stocks')}
+                className={cn("px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'stocks' ? "bg-[#2962ff] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >IN</button>
               <button 
-                onClick={() => setMarket('crypto')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'crypto' ? "bg-[#00ff9d] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]")}
-              >CRYPTO</button>
+                onClick={() => selectMarketSafe('crypto')}
+                className={cn(
+                  "px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap flex items-center gap-1",
+                  market === 'crypto' ? "bg-[#00ff9d] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]",
+                  !isMarketAllowedForUser('crypto', access) && "opacity-60"
+                )}
+              >
+                {!isMarketAllowedForUser('crypto', access) && <Lock className="w-2.5 h-2.5" />}
+                <span>CRYPTO</span>
+              </button>
               <button 
-                onClick={() => setMarket('us_stocks')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'us_stocks' ? "bg-[#ffaa00] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]")}
-              >US</button>
+                onClick={() => selectMarketSafe('us_stocks')}
+                className={cn(
+                  "px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap flex items-center gap-1",
+                  market === 'us_stocks' ? "bg-[#ffaa00] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]",
+                  !isMarketAllowedForUser('us_stocks', access) && "opacity-60"
+                )}
+              >
+                {!isMarketAllowedForUser('us_stocks', access) && <Lock className="w-2.5 h-2.5" />}
+                <span>US</span>
+              </button>
+              {access.psxVisible && (
+                <>
+                  <button 
+                    onClick={() => selectMarketSafe('psx')}
+                    className={cn("px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap font-bold", market === 'psx' ? "bg-[#00a859] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                    title="Pakistan Stock Exchange (KSE-100)"
+                  >PSX</button>
+                  <button 
+                    onClick={() => selectMarketSafe('halal_psx')}
+                    className={cn("px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap font-bold", market === 'halal_psx' ? "bg-[#10b981] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                    title="PSX Halal (KMI-30 Shariah Compliant)"
+                  >PSX HALAL</button>
+                </>
+              )}
               <button 
-                onClick={() => setMarket('psx')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap font-bold", market === 'psx' ? "bg-[#00a859] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
-                title="Pakistan Stock Exchange (KSE-100)"
-              >PSX</button>
+                onClick={() => selectMarketSafe('halal_us')}
+                className={cn(
+                  "px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap flex items-center gap-1",
+                  market === 'halal_us' ? "bg-[#8a2be2] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]",
+                  !isMarketAllowedForUser('halal_us', access) && "opacity-60"
+                )}
+              >
+                {!isMarketAllowedForUser('halal_us', access) && <Lock className="w-2.5 h-2.5" />}
+                <span>US HALAL</span>
+              </button>
               <button 
-                onClick={() => setMarket('halal_psx')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap font-bold", market === 'halal_psx' ? "bg-[#10b981] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
-                title="PSX Halal (KMI-30 Shariah Compliant)"
-              >PSX HALAL</button>
-              <button 
-                onClick={() => setMarket('halal_us')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'halal_us' ? "bg-[#8a2be2] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
-              >US HALAL</button>
-              <button 
-                onClick={() => setMarket('halal_in')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'halal_in' ? "bg-[#e22b8a] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                onClick={() => selectMarketSafe('halal_in')}
+                className={cn("px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'halal_in' ? "bg-[#e22b8a] text-white" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >IN HALAL</button>
               <button 
-                onClick={() => setMarket('in_smallmicro')}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'in_smallmicro' ? "bg-[#f59e0b] text-black font-extrabold" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                onClick={() => selectMarketSafe('in_smallmicro')}
+                className={cn("px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", market === 'in_smallmicro' ? "bg-[#f59e0b] text-black font-extrabold" : "text-[#848e9c] hover:bg-[#2a2e39]")}
                 title="Top Indian Smallcap & Microcap High-Growth Leaders"
               >IN SM/MC</button>
               <button 
-                onClick={() => { setMarket('sectors'); setActiveSectorToScan(null); }}
-                className={cn("px-2 md:px-3 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", (market === 'sectors' || market === 'sector_constituents') ? "bg-[#ffaa00] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]")}
+                onClick={() => selectMarketSafe('sectors')}
+                className={cn("px-2 md:px-2.5 py-1 font-mono text-[9px] md:text-xs transition-colors whitespace-nowrap", (market === 'sectors' || market === 'sector_constituents') ? "bg-[#ffaa00] text-black" : "text-[#848e9c] hover:bg-[#2a2e39]")}
               >SECTORS</button>
+          </div>
+
+          {/* Account, Plan & PWA Install (Desktop) */}
+          <div className="hidden lg:flex items-center gap-1.5 shrink-0 pl-1">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => setShowUpgradeModal(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#1e222d] hover:bg-[#2a2e39] border border-[#ffaa00]/40 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
+              title="View plan details, coupon codes & referral code"
+            >
+              <Crown className="w-3.5 h-3.5 text-[#ffaa00]" />
+              <span className="tabular-nums">
+                {access.isAdmin
+                  ? 'Admin'
+                  : access.isTrial
+                    ? `Trial · ${access.daysRemaining}d`
+                    : `${profile?.plan === 'india_pro' ? 'IN Pro' : 'Global'} · ${access.daysRemaining}d`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="p-1.5 rounded bg-[#1e222d] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#848e9c] hover:text-white transition-colors"
+              title={`Sign out (${user.email})`}
+              aria-label="Sign out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           {/* Mobile Quick Controls (Header right) */}
           <div className="flex lg:hidden items-center gap-1.5 ml-auto">
-            {/* Market selector for mobile */}
             <select
               value={market}
-              onChange={(e) => {
-                const val = e.target.value as any;
-                if (val === 'sectors') {
-                  setMarket('sectors');
-                  setActiveSectorToScan(null);
-                } else {
-                  setMarket(val);
-                }
-              }}
+              onChange={(e) => selectMarketSafe(e.target.value)}
               aria-label="Select Market"
-              className="bg-[#1e222d] border border-[#2a2e39] text-xs font-bold rounded px-2 py-1 text-white focus:outline-none focus:border-[#2962ff] max-w-[125px]"
+              className="bg-[#1e222d] border border-[#2a2e39] text-xs font-bold rounded px-2 py-1 text-white focus:outline-none focus:border-[#2962ff] max-w-[120px]"
             >
               <option value="stocks">🇮🇳 India</option>
               <option value="in_smallmicro">🚀 IN Small/Micro</option>
-              <option value="us_stocks">🇺🇸 US S&P</option>
-              <option value="crypto">🪙 Crypto</option>
-              <option value="psx">🇵🇰 Pakistan PSX</option>
-              <option value="halal_psx">🌙 PSX Halal (KMI-30)</option>
+              <option value="us_stocks">{isMarketAllowedForUser('us_stocks', access) ? '🇺🇸 US S&P' : '🔒 US S&P'}</option>
+              <option value="crypto">{isMarketAllowedForUser('crypto', access) ? '🪙 Crypto' : '🔒 Crypto'}</option>
+              {access.psxVisible && <option value="psx">🇵🇰 Pakistan PSX</option>}
+              {access.psxVisible && <option value="halal_psx">🌙 PSX Halal (KMI-30)</option>}
               <option value="halal_in">🌙 IN Halal</option>
-              <option value="halal_us">🌙 US Halal</option>
+              <option value="halal_us">{isMarketAllowedForUser('halal_us', access) ? '🌙 US Halal' : '🔒 US Halal'}</option>
               <option value="sectors">🌐 Sectors</option>
             </select>
 
-            {/* Playbook Guide button */}
+            <button
+              type="button"
+              onClick={() => setShowUpgradeModal(true)}
+              className="px-2 py-1 bg-[#1e222d] border border-[#ffaa00]/40 text-[#ffaa00] rounded text-[10px] font-bold tabular-nums whitespace-nowrap"
+              title="Subscription & Referral"
+            >
+              {access.isAdmin ? 'Admin' : `${access.daysRemaining}d`}
+            </button>
+
             <button
               onClick={() => setGuideOpen(true)}
               className="p-1.5 bg-[#1e222d] hover:bg-[#2a2e39] border border-[#ffaa00]/40 text-[#ffaa00] rounded transition-colors"
@@ -784,6 +1037,17 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* 3-Day Renewal Reminder Banner */}
+      {access.isExpiringSoon && !renewalDismissed && (
+        <RenewalBanner
+          access={access}
+          userEmail={profile?.email || user.email || ''}
+          settings={appSettings}
+          onOpenUpgrade={() => setShowUpgradeModal(true)}
+          onDismiss={() => setRenewalDismissed(true)}
+        />
+      )}
 
       {/* Firestore Quota Exhaustion Alert Banner */}
       {quotaStatus.isExhausted && !quotaBannerDismissed && (
@@ -978,15 +1242,67 @@ export default function App() {
                   </button>
 
                   <button
+                    onClick={() => { setMainView('how_to_use'); setMobileMenuOpen(false); }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors border",
+                      mainView === 'how_to_use'
+                        ? "bg-[#2962ff] border-[#2962ff] text-white shadow-md"
+                        : "bg-[#171b26] border-[#00ff9d]/30 text-[#00ff9d] hover:bg-[#1e222d]"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <HelpCircle className="w-4 h-4 shrink-0" />
+                      <span>How to Use App (Detailed Guide)</span>
+                    </div>
+                    <span className="text-[9px] uppercase font-mono">10 Chapters</span>
+                  </button>
+
+                  <button
                     onClick={() => { setGuideOpen(true); setMobileMenuOpen(false); }}
                     className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold bg-[#1e222d] border border-[#ffaa00]/40 text-[#ffaa00] hover:bg-[#ffaa00]/10 transition-colors"
                   >
                     <div className="flex items-center gap-2.5">
                       <BookOpen className="w-4 h-4" />
-                      <span>Trading Playbook (How to Trade)</span>
+                      <span>Trading Playbook (Quick Steps)</span>
                     </div>
-                    <span className="text-[9px] uppercase font-mono">Guide</span>
+                    <span className="text-[9px] uppercase font-mono">Playbook</span>
                   </button>
+
+                  {access.isAdmin && (
+                    <button
+                      onClick={() => { setMainView('admin'); setMobileMenuOpen(false); }}
+                      className={cn(
+                        "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition-colors",
+                        mainView === 'admin' ? "bg-[#00ff9d] text-black font-extrabold" : "bg-[#171b26] text-[#00ff9d] hover:bg-[#1e222d]"
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Shield className="w-4 h-4" />
+                        <span>Owner Admin Console</span>
+                      </div>
+                      <span className="text-[9px] uppercase font-mono">Admin</span>
+                    </button>
+                  )}
+
+                  <div className="pt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setShowUpgradeModal(true); setMobileMenuOpen(false); }}
+                      className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#1e222d] border border-[#ffaa00]/40 text-xs font-bold text-[#ffaa00]"
+                    >
+                      <Crown className="w-3.5 h-3.5" />
+                      <span>Plan &amp; Coupons</span>
+                    </button>
+                    <PWAInstallButton compact />
+                    <button
+                      type="button"
+                      onClick={() => signOut(auth)}
+                      className="px-3 py-2 rounded-lg bg-[#171b26] border border-[#2a2e39] text-xs font-bold text-[#848e9c] hover:text-white"
+                      title="Sign out"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -999,34 +1315,40 @@ export default function App() {
                     { id: 'in_smallmicro', label: '🚀 Small & Microcap', sub: 'High Growth Multibaggers' },
                     { id: 'us_stocks', label: '🇺🇸 US Market', sub: 'S&P 500' },
                     { id: 'crypto', label: '🪙 Crypto', sub: 'Top Assets' },
-                    { id: 'psx', label: '🇵🇰 Pakistan (PSX)', sub: 'KSE-100 Benchmark' },
-                    { id: 'halal_psx', label: '🌙 PSX Halal', sub: 'KMI-30 Shariah' },
-                    { id: 'halal_in', label: '🌙 India Halal', sub: 'Shariah Compliant' },
+                    ...(access.psxVisible
+                      ? [
+                          { id: 'psx', label: '🇵🇰 Pakistan (PSX)', sub: 'KSE-100 Benchmark' },
+                          { id: 'halal_psx', label: '🌙 PSX Halal', sub: 'KMI-30 Shariah' },
+                        ]
+                      : []),
+                    { id: 'halal_in', label: '🌙 India Halal', sub: `${shariahStandard.toUpperCase()} Screened` },
                     { id: 'halal_us', label: '🌙 US Halal', sub: 'Shariah Compliant' },
                     { id: 'sectors', label: '🌐 Sector Indices', sub: 'Relative Strength' },
-                  ].map(m => (
-                    <button
-                      key={m.id}
-                      onClick={() => {
-                        if (m.id === 'sectors') {
-                          setMarket('sectors');
-                          setActiveSectorToScan(null);
-                        } else {
-                          setMarket(m.id as any);
-                        }
-                        setMobileMenuOpen(false);
-                      }}
-                      className={cn(
-                        "p-2.5 rounded-lg text-left border transition-all",
-                        market === m.id 
-                          ? "bg-[#2962ff]/25 border-[#2962ff] text-white" 
-                          : "bg-[#171b26] border-[#2a2e39] text-[#848e9c] hover:text-white"
-                      )}
-                    >
-                      <div className="font-bold text-xs text-white truncate">{m.label}</div>
-                      <div className="text-[10px] text-[#848e9c] font-mono">{m.sub}</div>
-                    </button>
-                  ))}
+                  ].map(m => {
+                    const allowed = m.id === 'sectors' || isMarketAllowedForUser(m.id, access);
+                    return (
+                      <button
+                        key={m.id}
+                        onClick={() => {
+                          selectMarketSafe(m.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={cn(
+                          "p-2.5 rounded-lg text-left border transition-all",
+                          market === m.id 
+                            ? "bg-[#2962ff]/25 border-[#2962ff] text-white" 
+                            : "bg-[#171b26] border-[#2a2e39] text-[#848e9c] hover:text-white",
+                          !allowed && "opacity-65"
+                        )}
+                      >
+                        <div className="font-bold text-xs text-white truncate flex items-center gap-1">
+                          {!allowed && <Lock className="w-3 h-3 text-[#ffaa00] shrink-0" />}
+                          <span>{m.label}</span>
+                        </div>
+                        <div className="text-[10px] text-[#848e9c] font-mono">{m.sub}</div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1229,6 +1551,21 @@ export default function App() {
                 >
                   <div className={cn("absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white transition-transform", showOnlyPassed ? "translate-x-4" : "translate-x-0")}></div>
                 </button>
+              </div>
+              <div className="flex items-center justify-between text-xs pb-3 border-b border-[#1e222d] mb-3">
+                <span className="text-[#b2b5be]">Shariah Rule</span>
+                <div className="flex bg-[#1e222d] rounded overflow-hidden shadow-inner">
+                  <button
+                    type="button"
+                    onClick={() => handleChangeShariahStandard('tasis')}
+                    className={cn("px-2.5 py-1 font-mono text-[11px] font-bold transition-colors", shariahStandard === 'tasis' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white")}
+                  >TASIS</button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeShariahStandard('aaoifi')}
+                    className={cn("px-2.5 py-1 font-mono text-[11px] font-bold transition-colors", shariahStandard === 'aaoifi' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white")}
+                  >AAOIFI</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1473,13 +1810,26 @@ export default function App() {
         {/* Main Content Grid */}
         <main className="flex-1 flex flex-col min-w-0">
           
-          {mainView === 'top_buy' ? (
+          {mainView === 'admin' && access.isAdmin ? (
+             <AdminPanel settings={appSettings} />
+          ) : mainView === 'how_to_use' ? (
+             <HowToUseView
+               onNavigate={(targetView) => setMainView(targetView)}
+               onOpenPlans={() => setShowUpgradeModal(true)}
+               psxVisible={access.psxVisible}
+               whatsappNumber={appSettings.whatsappNumber}
+               supportEmail={appSettings.supportEmail}
+             />
+          ) : mainView === 'top_buy' ? (
              <TopBuyView
                results={results}
                scanning={scanning}
                progress={progress}
                market={market}
                watchlist={watchlist}
+               shariahStandard={shariahStandard}
+               shariahTick={shariahTick}
+               onChangeShariahStandard={handleChangeShariahStandard}
                onRunScan={() => handleScan()}
                onSelectStock={(stock) => {
                  setSelectedStock(stock);
@@ -1498,16 +1848,32 @@ export default function App() {
           ) : mainView === 'portfolio' ? (
              <Portfolio 
                initialMarket={market}
+               psxVisible={access.psxVisible}
                onTrade={(symbol) => {
                  setSearchQuery(symbol);
                  setMainView('scan'); // return to scan to see the chart
                }} 
              />
           ) : mainView === 'analyze' ? (
-             <AnalysisPanel />
+             <AnalysisPanel
+               dailyAiUsed={access.dailyAiUsed}
+               dailyAiLimit={access.dailyAiLimit}
+               isAdmin={access.isAdmin}
+               psxVisible={access.psxVisible}
+               onReportGenerated={() => {
+                 if (user && profile) {
+                   recordAiUsage(user.uid, profile);
+                 }
+               }}
+             />
           ) : mainView === 'sector_picks' ? (
              <SectorProfitPicksView
                initialMarket={market === 'us_stocks' || market === 'halal_us' ? 'us' : market === 'crypto' ? 'crypto' : market === 'halal_in' ? 'halal_in' : 'in'}
+               shariahStandard={shariahStandard}
+               shariahTick={shariahTick}
+               onChangeShariahStandard={handleChangeShariahStandard}
+               allowedMarkets={access.allowedMarkets}
+               onRequestUpgrade={() => setShowUpgradeModal(true)}
                onSelectStock={(stock) => {
                  setSelectedStock(stock);
                  setSearchQuery(stock.symbol);
@@ -1633,6 +1999,35 @@ export default function App() {
                       <Zap className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">⚡ Sector Picks</span>
                     </button>
+                    <div className="hidden sm:flex items-center bg-[#1e222d] border border-[#2a2e39] rounded p-0.5" title="Shariah Screening Standard">
+                      <button
+                        type="button"
+                        onClick={() => handleChangeShariahStandard('tasis')}
+                        className={cn(
+                          "px-2 py-1 text-[10px] font-bold rounded transition-colors",
+                          shariahStandard === 'tasis' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white"
+                        )}
+                      >
+                        TASIS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeShariahStandard('aaoifi')}
+                        className={cn(
+                          "px-2 py-1 text-[10px] font-bold rounded transition-colors",
+                          shariahStandard === 'aaoifi' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white"
+                        )}
+                      >
+                        AAOIFI
+                      </button>
+                    </div>
+                    <button
+                      onClick={() => exportTradingViewWatchlist(filteredResults.map(r => r.symbol), `scanner_${market}_${strategy}`)}
+                      className="bg-[#1e222d] text-[#00ff9d] hover:bg-[#2a2e39] px-2.5 py-1.5 rounded text-[11px] font-bold transition-colors border border-[#2a2e39] whitespace-nowrap"
+                      title="1-Click TradingView Watchlist Export (.txt)"
+                    >
+                      TV .txt
+                    </button>
                     <button 
                       onClick={exportToCSV}
                       className="bg-[#1e222d] text-[#848e9c] hover:text-white hover:bg-[#2a2e39] p-2 rounded transition-colors border border-[#2a2e39]"
@@ -1711,6 +2106,8 @@ export default function App() {
                     selectedSymbol={selectedStock?.symbol || null}
                     strategy={strategy}
                     watchlist={watchlist}
+                    shariahStandard={shariahStandard}
+                    shariahTick={shariahTick}
                     onToggleWatchlist={toggleWatchlist}
                     onBuyStock={(stock) => setTradeModalStock({ symbol: stock.symbol, price: stock.weeklyClose })}
                     onBacktestStock={(stock) => {
@@ -1735,6 +2132,8 @@ export default function App() {
                 selectedSymbol={selectedStock?.symbol || null}
                 strategy={strategy}
                 watchlist={watchlist}
+                shariahStandard={shariahStandard}
+                shariahTick={shariahTick}
                 onToggleWatchlist={toggleWatchlist}
                 onBuyStock={(stock) => setTradeModalStock({ symbol: stock.symbol, price: stock.weeklyClose })}
                 onBacktestStock={(stock) => {
@@ -2148,6 +2547,10 @@ export default function App() {
           else if (targetView === 'backtest') setMainView('backtest');
           else if (targetView === 'portfolio') setMainView('portfolio');
         }}
+        onOpenFullGuide={() => {
+          setGuideOpen(false);
+          setMainView('how_to_use');
+        }}
       />
 
       {/* Paper Trading Ticket Modal */}
@@ -2161,6 +2564,20 @@ export default function App() {
           setMainView('portfolio');
         }}
       />
+
+      {showUpgradeModal && profile && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/80">
+          <UpgradeScreen
+            profile={profile}
+            access={access}
+            settings={appSettings}
+            isHardLock={false}
+            onClose={() => setShowUpgradeModal(false)}
+          />
+        </div>
+      )}
+
+      <OfflineIndicator />
     </div>
   );
 }

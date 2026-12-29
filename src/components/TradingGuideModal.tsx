@@ -24,9 +24,10 @@ interface TradingGuideModalProps {
   isOpen: boolean;
   onClose: () => void;
   onNavigate: (view: 'scan' | 'sector_momentum' | 'backtest' | 'portfolio' | 'sector_picks') => void;
+  onOpenFullGuide?: () => void;
 }
 
-export function TradingGuideModal({ isOpen, onClose, onNavigate }: TradingGuideModalProps) {
+export function TradingGuideModal({ isOpen, onClose, onNavigate, onOpenFullGuide }: TradingGuideModalProps) {
   const [activeStep, setActiveStep] = useState<number>(1);
 
   if (!isOpen) return null;
@@ -257,12 +258,27 @@ export function TradingGuideModal({ isOpen, onClose, onNavigate }: TradingGuideM
               <p className="text-xs text-[#848e9c]">How to use Sector Momentum, scan winning breakouts, backtest, and buy stocks</p>
             </div>
           </div>
-          <button 
-            onClick={onClose}
-            className="text-[#848e9c] hover:text-white p-2 rounded hover:bg-[#2a2e39] transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenFullGuide && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenFullGuide();
+                }}
+                className="px-2.5 py-1.5 rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#00ff9d]/40 text-[#00ff9d] text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Full App Manual</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button 
+              onClick={onClose}
+              className="text-[#848e9c] hover:text-white p-2 rounded hover:bg-[#2a2e39] transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Step Navigation Bar */}

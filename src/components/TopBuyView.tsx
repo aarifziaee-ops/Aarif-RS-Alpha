@@ -13,15 +13,17 @@ import {
   ShieldCheck,
   TrendingUp,
   Layers,
-  Filter
+  Filter,
+  Download
 } from 'lucide-react';
 import {
   ScanResult,
   getCurrencySymbol,
   getMatchedStrategies,
-  getBuyRecommendation,
-  isHalalStock
+  getBuyRecommendation
 } from '../lib/types';
+import { evaluateShariahCompliance, ShariahStandard } from '../lib/shariah';
+import { exportTradingViewWatchlist } from '../lib/tradingViewExport';
 import { cn } from './StockTable';
 
 interface TopBuyViewProps {
@@ -36,6 +38,9 @@ interface TopBuyViewProps {
   onBuyStock: (symbol: string, price?: number) => void;
   onBacktestStock: (symbol: string, strategy: string) => void;
   onOpenScanner: () => void;
+  shariahStandard?: ShariahStandard;
+  shariahTick?: number;
+  onChangeShariahStandard?: (std: ShariahStandard) => void;
 }
 
 const MARKET_LABELS: Record<string, string> = {
@@ -62,7 +67,9 @@ export function TopBuyView({
   onToggleWatchlist,
   onBuyStock,
   onBacktestStock,
-  onOpenScanner
+  onOpenScanner,
+  shariahStandard = 'tasis',
+  onChangeShariahStandard
 }: TopBuyViewProps) {
   const [filterMode, setFilterMode] = useState<'top_only' | 'all_yes'>('top_only');
   const [searchQuery, setSearchQuery] = useState('');
@@ -219,6 +226,43 @@ export function TopBuyView({
                 </>
               )}
             </button>
+
+            {onChangeShariahStandard && (
+              <div className="inline-flex items-center bg-[#1e222d] border border-[#2a2e39] rounded-lg p-0.5" title="Shariah Screening Standard">
+                <button
+                  type="button"
+                  onClick={() => onChangeShariahStandard('tasis')}
+                  className={cn(
+                    "px-2.5 py-1.5 rounded text-[11px] font-bold transition-colors",
+                    shariahStandard === 'tasis' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white"
+                  )}
+                >
+                  TASIS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeShariahStandard('aaoifi')}
+                  className={cn(
+                    "px-2.5 py-1.5 rounded text-[11px] font-bold transition-colors",
+                    shariahStandard === 'aaoifi' ? "bg-[#10b981] text-black" : "text-[#848e9c] hover:text-white"
+                  )}
+                >
+                  AAOIFI
+                </button>
+              </div>
+            )}
+
+            {enrichedCandidates.length > 0 && (
+              <button
+                type="button"
+                onClick={() => exportTradingViewWatchlist(enrichedCandidates.map(c => c.stock.symbol), `top_buy_${market}`)}
+                className="px-3 py-2.5 rounded-lg bg-[#1e222d] hover:bg-[#2a2e39] border border-[#2a2e39] text-xs font-bold text-[#00ff9d] transition-colors flex items-center gap-1.5"
+                title="Download 1-click TradingView Watchlist (.txt)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>TradingView (.txt)</span>
+              </button>
+            )}
 
             <button
               onClick={onOpenScanner}
@@ -413,11 +457,17 @@ export function TopBuyView({
                             <Star className={cn("w-4 h-4", isWatched && "fill-current")} />
                           </button>
                           <h3 className="text-base font-extrabold text-white truncate">{stock.name}</h3>
-                          {isHalalStock(stock.symbol) && (
-                            <span className="text-[9px] bg-[#10b981]/20 text-[#10b981] px-1.5 py-0.5 rounded font-mono font-bold border border-[#10b981]/40">
-                              🌙 HALAL
-                            </span>
-                          )}
+                          {(() => {
+                            const shariahEval = evaluateShariahCompliance(stock.symbol, shariahStandard, stock.sector);
+                            return shariahEval.status === 'PASS' ? (
+                              <span
+                                title={shariahEval.reason}
+                                className="text-[9px] bg-[#10b981]/20 text-[#10b981] px-1.5 py-0.5 rounded font-mono font-bold border border-[#10b981]/40"
+                              >
+                                🌙 HALAL
+                              </span>
+                            ) : null;
+                          })()}
                         </div>
                         <div className="flex items-center gap-2 text-[11px] text-[#848e9c] mt-0.5">
                           <span className="font-mono">{stock.symbol}</span>

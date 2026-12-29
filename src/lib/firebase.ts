@@ -1,18 +1,20 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { 
-  getFirestore, 
-  collection, 
-  doc, 
-  setDoc, 
-  getDocs, 
-  onSnapshot, 
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getFirestore,
+  collection,
+  doc,
+  setDoc,
+  getDocFromServer,
+  onSnapshot,
   deleteDoc,
+  query,
+  limit,
   disableNetwork,
-  enableNetwork
+  enableNetwork,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-// Standard Firestore Operation Types per Firebase Skill guidelines
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -42,16 +44,26 @@ export interface FirestoreErrorInfo {
 // Initialize Firebase App
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
-// Initialize Firestore with specific database ID if present in config
-export const db = firebaseConfig.firestoreDatabaseId 
+export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Initialize Firestore with specific database ID from config
+export const db = firebaseConfig.firestoreDatabaseId
   ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
   : getFirestore(app);
 
-// Collection References
-export const WATCHLISTS_COLLECTION = 'watchlists';
-export const TRADES_COLLECTION = 'trades';
-export const PORTFOLIO_COLLECTION = 'portfolio';
-export const ALERTS_COLLECTION = 'alerts';
+// Startup connection check per Firebase Integration guidelines
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+testConnection();
 
 // --- Quota & Circuit Breaker Management ---
 
@@ -64,15 +76,13 @@ export interface QuotaState {
 const quotaState: QuotaState = {
   isExhausted: false,
   message: '',
-  lastChecked: Date.now()
+  lastChecked: Date.now(),
 };
 
-// Check if we previously recorded quota exhaustion in this session
 try {
   const savedQuota = sessionStorage.getItem('firestore_quota_exhausted');
   if (savedQuota) {
     const parsed = JSON.parse(savedQuota);
-    // Quota resets daily at midnight PST (~24hr validity)
     if (Date.now() - parsed.timestamp < 24 * 60 * 60 * 1000) {
       quotaState.isExhausted = true;
       quotaState.message = parsed.message || 'Free daily write/read quota exceeded for today.';
@@ -95,29 +105,31 @@ export function subscribeQuotaState(callback: (state: QuotaState) => void): () =
 
 function notifyQuotaExceeded(rawMessage: string) {
   if (!quotaState.isExhausted) {
-    console.warn('[Firestore] Quota limit encountered. Shutting down network sync to prevent backoff retries.');
+    console.warn('[Firestore] Quota limit encountered. Switching to resilient local cache mode.');
   }
   quotaState.isExhausted = true;
   quotaState.message = rawMessage;
   quotaState.lastChecked = Date.now();
-  
-  // Explicitly cut network connection to stop Firebase SDK backoff retries and console logs
+
   disableNetwork(db).catch(() => {});
 
   try {
-    sessionStorage.setItem('firestore_quota_exhausted', JSON.stringify({
-      timestamp: Date.now(),
-      message: rawMessage
-    }));
+    sessionStorage.setItem(
+      'firestore_quota_exhausted',
+      JSON.stringify({
+        timestamp: Date.now(),
+        message: rawMessage,
+      })
+    );
   } catch {
     // Ignore
   }
 
-  quotaListeners.forEach(fn => {
+  quotaListeners.forEach((fn) => {
     try {
       fn({ ...quotaState });
-    } catch (e) {
-      console.warn('Error in quota listener:', e);
+    } catch {
+      // Ignore
     }
   });
 }
@@ -132,11 +144,11 @@ export async function resetQuotaState() {
   } catch {
     // Ignore
   }
-  quotaListeners.forEach(fn => {
+  quotaListeners.forEach((fn) => {
     try {
       fn({ ...quotaState });
-    } catch (e) {
-      console.warn('Error in quota listener:', e);
+    } catch {
+      // Ignore
     }
   });
 }
@@ -151,245 +163,262 @@ export function getFirestoreUpgradeUrl(): string {
   return `https://console.firebase.google.com/project/${proj}/firestore/databases/${dbId}/data?openUpgradeDialog=true`;
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  throwOnPerm = false
+) {
   const errMessage = error instanceof Error ? error.message : String(error);
-  
-  // Detect quota exhaustion (code=resource-exhausted or Quota limit exceeded)
+
   if (
-    errMessage.includes('resource-exhausted') || 
+    errMessage.includes('resource-exhausted') ||
     errMessage.includes('Quota limit exceeded') ||
     errMessage.includes('Quota exceeded')
   ) {
     notifyQuotaExceeded(errMessage);
-    return; // Don't throw for quota errors to prevent crashing the host UI
+    return;
   }
 
+  const currentUser = auth.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: errMessage,
     operationType,
     path,
     authInfo: {
-      userId: null,
-      email: null,
-      emailVerified: null,
-      isAnonymous: true,
-      tenantId: null,
-      providerInfo: []
-    }
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      providerInfo:
+        currentUser?.providerData?.map((p) => ({
+          providerId: p.providerId,
+          email: p.email,
+        })) || [],
+    },
   };
-  
+
   console.warn('[Firestore Notice]', JSON.stringify(errInfo));
+  if (throwOnPerm) {
+    throw new Error(JSON.stringify(errInfo));
+  }
 }
 
-// In-memory cache to prevent redundant writes
+function getActiveUid(explicitUid?: string): string | null {
+  return explicitUid || auth.currentUser?.uid || null;
+}
+
 const lastWrittenPayloads = new Map<string, string>();
+const watchlistDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const portfolioDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-// --- Watchlist Real-Time Persistence ---
+// --- Per-User Watchlist Real-Time Persistence ---
 
-export function subscribeWatchlists(callback: (watchlists: any[]) => void) {
-  // If quota is already exhausted, don't establish listener to avoid spamming errors
-  if (quotaState.isExhausted) {
+export function subscribeWatchlists(callback: (watchlists: any[]) => void, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) {
     return () => {};
   }
 
-  const colRef = collection(db, WATCHLISTS_COLLECTION);
-  return onSnapshot(colRef, (snapshot) => {
-    const list: any[] = [];
-    snapshot.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() });
-    });
-    if (list.length > 0) {
-      callback(list);
+  const path = `users/${uid}/watchlists`;
+  const q = query(collection(db, 'users', uid, 'watchlists'), limit(50));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: any[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      if (list.length > 0) {
+        callback(list);
+      }
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
     }
-  }, (err) => {
-    handleFirestoreError(err, OperationType.GET, WATCHLISTS_COLLECTION);
-  });
+  );
 }
 
-// Debounce timer for watchlists
-const watchlistDebounceTimers = new Map<string, NodeJS.Timeout>();
+export async function saveWatchlistToCloud(
+  watchlist: { id: string; name: string; items: any[] },
+  explicitUid?: string
+) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return;
 
-export async function saveWatchlistToCloud(watchlist: { id: string; name: string; items: any[] }) {
-  if (quotaState.isExhausted) return;
+  const cleanId = watchlist.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'default';
+  const cleanName = (watchlist.name || 'Watchlist').trim().slice(0, 80) || 'Watchlist';
+  const boundedItems = (watchlist.items || []).slice(0, 300);
 
-  const payloadStr = JSON.stringify({ name: watchlist.name, items: watchlist.items || [] });
-  if (lastWrittenPayloads.get(watchlist.id) === payloadStr) {
-    return; // No change in data, prevent redundant write
+  const cacheKey = `${uid}::${cleanId}`;
+  const payloadStr = JSON.stringify({ name: cleanName, items: boundedItems });
+  if (lastWrittenPayloads.get(cacheKey) === payloadStr) {
+    return;
   }
 
-  // Clear pending debounce if exists
-  if (watchlistDebounceTimers.has(watchlist.id)) {
-    clearTimeout(watchlistDebounceTimers.get(watchlist.id)!);
+  if (watchlistDebounceTimers.has(cacheKey)) {
+    clearTimeout(watchlistDebounceTimers.get(cacheKey)!);
   }
 
   const timer = setTimeout(async () => {
-    watchlistDebounceTimers.delete(watchlist.id);
+    watchlistDebounceTimers.delete(cacheKey);
     if (quotaState.isExhausted) return;
 
+    const path = `users/${uid}/watchlists/${cleanId}`;
     try {
-      const docRef = doc(db, WATCHLISTS_COLLECTION, watchlist.id);
+      const docRef = doc(db, 'users', uid, 'watchlists', cleanId);
       await setDoc(docRef, {
-        id: watchlist.id,
-        name: watchlist.name,
-        items: watchlist.items || [],
-        updatedAt: Date.now()
-      }, { merge: true });
-      lastWrittenPayloads.set(watchlist.id, payloadStr);
+        id: cleanId,
+        uid,
+        name: cleanName,
+        items: boundedItems,
+        updatedAt: Date.now(),
+      });
+      lastWrittenPayloads.set(cacheKey, payloadStr);
     } catch (err: any) {
-      handleFirestoreError(err, OperationType.WRITE, `${WATCHLISTS_COLLECTION}/${watchlist.id}`);
+      handleFirestoreError(err, OperationType.WRITE, path);
     }
-  }, 400);
+  }, 1000);
 
-  watchlistDebounceTimers.set(watchlist.id, timer);
+  watchlistDebounceTimers.set(cacheKey, timer);
 }
 
-export async function deleteWatchlistFromCloud(watchlistId: string) {
-  if (quotaState.isExhausted) return;
+export async function deleteWatchlistFromCloud(watchlistId: string, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return;
+  const cleanId = watchlistId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${uid}/watchlists/${cleanId}`;
   try {
-    const docRef = doc(db, WATCHLISTS_COLLECTION, watchlistId);
-    await deleteDoc(docRef);
-    lastWrittenPayloads.delete(watchlistId);
+    await deleteDoc(doc(db, 'users', uid, 'watchlists', cleanId));
+    lastWrittenPayloads.delete(`${uid}::${cleanId}`);
   } catch (err: any) {
-    handleFirestoreError(err, OperationType.DELETE, `${WATCHLISTS_COLLECTION}/${watchlistId}`);
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
-// --- Trades / Portfolio Persistence ---
+// --- Per-User Portfolio Data Sync (IN, US, PSX) ---
 
-export function subscribeTrades(callback: (trades: any[]) => void) {
-  if (quotaState.isExhausted) return () => {};
+export function subscribePortfolioDoc(marketKey: string, callback: (data: any) => void, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return () => {};
 
-  const colRef = collection(db, TRADES_COLLECTION);
-  return onSnapshot(colRef, (snapshot) => {
-    const tradesList: any[] = [];
-    snapshot.forEach((docSnap) => {
-      tradesList.push({ id: docSnap.id, ...docSnap.data() });
-    });
-    callback(tradesList);
-  }, (err) => {
-    handleFirestoreError(err, OperationType.GET, TRADES_COLLECTION);
-  });
-}
-
-export async function saveTradeToCloud(trade: any) {
-  if (quotaState.isExhausted) return;
-  try {
-    const tradeId = trade.id || `trade_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const docRef = doc(db, TRADES_COLLECTION, tradeId);
-    await setDoc(docRef, {
-      ...trade,
-      id: tradeId,
-      updatedAt: Date.now()
-    }, { merge: true });
-  } catch (err: any) {
-    handleFirestoreError(err, OperationType.WRITE, `${TRADES_COLLECTION}/${trade.id || 'new'}`);
-  }
-}
-
-export async function deleteTradeFromCloud(tradeId: string) {
-  if (quotaState.isExhausted) return;
-  try {
-    const docRef = doc(db, TRADES_COLLECTION, tradeId);
-    await deleteDoc(docRef);
-  } catch (err: any) {
-    handleFirestoreError(err, OperationType.DELETE, `${TRADES_COLLECTION}/${tradeId}`);
-  }
-}
-
-// --- Portfolio Data Sync (IN and US) ---
-
-export function subscribePortfolioDoc(marketKey: string, callback: (data: any) => void) {
-  if (quotaState.isExhausted) return () => {};
-
-  const docRef = doc(db, PORTFOLIO_COLLECTION, marketKey);
-  return onSnapshot(docRef, (docSnap) => {
-    if (docSnap.exists()) {
-      callback(docSnap.data());
+  const cleanKey = marketKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const path = `users/${uid}/portfolio/${cleanKey}`;
+  const docRef = doc(db, 'users', uid, 'portfolio', cleanKey);
+  return onSnapshot(
+    docRef,
+    (docSnap) => {
+      if (docSnap.exists()) {
+        callback(docSnap.data());
+      }
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, path);
     }
-  }, (err) => {
-    handleFirestoreError(err, OperationType.GET, `${PORTFOLIO_COLLECTION}/${marketKey}`);
-  });
+  );
 }
 
-// Debounce timer for portfolio docs
-const portfolioDebounceTimers = new Map<string, NodeJS.Timeout>();
+export async function savePortfolioDocToCloud(marketKey: string, data: any, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return;
 
-export async function savePortfolioDocToCloud(marketKey: string, data: any) {
-  if (quotaState.isExhausted) return;
+  const cleanKey = marketKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const boundedPositions = Array.isArray(data.positions) ? data.positions.slice(0, 200) : [];
+  const boundedHistory = Array.isArray(data.history) ? data.history.slice(0, 500) : [];
+  const safeCash = typeof data.cash === 'number' && data.cash >= 0 ? data.cash : 0;
 
+  const cacheKey = `${uid}::portfolio::${cleanKey}`;
   const payloadStr = JSON.stringify({
-    cash: data.cash,
-    posCount: (data.positions || []).length,
-    positions: data.positions,
-    histCount: (data.history || []).length
+    cash: safeCash,
+    positions: boundedPositions,
+    histCount: boundedHistory.length,
   });
 
-  if (lastWrittenPayloads.get(marketKey) === payloadStr) {
-    return; // No change in data
+  if (lastWrittenPayloads.get(cacheKey) === payloadStr) {
+    return;
   }
 
-  if (portfolioDebounceTimers.has(marketKey)) {
-    clearTimeout(portfolioDebounceTimers.get(marketKey)!);
+  if (portfolioDebounceTimers.has(cacheKey)) {
+    clearTimeout(portfolioDebounceTimers.get(cacheKey)!);
   }
 
   const timer = setTimeout(async () => {
-    portfolioDebounceTimers.delete(marketKey);
+    portfolioDebounceTimers.delete(cacheKey);
     if (quotaState.isExhausted) return;
 
+    const path = `users/${uid}/portfolio/${cleanKey}`;
     try {
-      const docRef = doc(db, PORTFOLIO_COLLECTION, marketKey);
-      await setDoc(docRef, {
-        ...data,
-        id: marketKey,
-        updatedAt: Date.now()
-      }, { merge: true });
-      lastWrittenPayloads.set(marketKey, payloadStr);
+      await setDoc(doc(db, 'users', uid, 'portfolio', cleanKey), {
+        id: cleanKey,
+        uid,
+        cash: safeCash,
+        positions: boundedPositions,
+        history: boundedHistory,
+        updatedAt: Date.now(),
+      });
+      lastWrittenPayloads.set(cacheKey, payloadStr);
     } catch (err: any) {
-      handleFirestoreError(err, OperationType.WRITE, `${PORTFOLIO_COLLECTION}/${marketKey}`);
+      handleFirestoreError(err, OperationType.WRITE, path);
     }
-  }, 500);
+  }, 1000);
 
-  portfolioDebounceTimers.set(marketKey, timer);
+  portfolioDebounceTimers.set(cacheKey, timer);
 }
 
-// --- Alerts Persistence ---
+// --- Per-User Alerts Persistence ---
 
-export function subscribeAlerts(callback: (alerts: any[]) => void) {
-  if (quotaState.isExhausted) return () => {};
+export function subscribeAlerts(callback: (alerts: any[]) => void, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return () => {};
 
-  const colRef = collection(db, ALERTS_COLLECTION);
-  return onSnapshot(colRef, (snapshot) => {
-    const alertsList: any[] = [];
-    snapshot.forEach((docSnap) => {
-      alertsList.push({ id: docSnap.id, ...docSnap.data() });
-    });
-    callback(alertsList);
-  }, (err) => {
-    handleFirestoreError(err, OperationType.GET, ALERTS_COLLECTION);
-  });
+  const path = `users/${uid}/alerts`;
+  const q = query(collection(db, 'users', uid, 'alerts'), limit(100));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const alertsList: any[] = [];
+      snapshot.forEach((docSnap) => {
+        alertsList.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      callback(alertsList);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
 }
 
-export async function saveAlertToCloud(alert: any) {
-  if (quotaState.isExhausted) return;
+export async function saveAlertToCloud(alert: any, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return;
+
+  const alertId = (alert.id || `alert_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${uid}/alerts/${alertId}`;
   try {
-    const alertId = alert.id || `alert_${Date.now()}`;
-    const docRef = doc(db, ALERTS_COLLECTION, alertId);
-    await setDoc(docRef, {
-      ...alert,
+    await setDoc(doc(db, 'users', uid, 'alerts', alertId), {
       id: alertId,
-      updatedAt: Date.now()
-    }, { merge: true });
+      uid,
+      symbol: String(alert.symbol || '').slice(0, 32),
+      targetPrice: Number(alert.targetPrice) || 0,
+      alertType: String(alert.alertType || 'target').slice(0, 32),
+      triggered: Boolean(alert.triggered),
+      createdAt: Number(alert.createdAt) || Date.now(),
+      updatedAt: Date.now(),
+    });
   } catch (err: any) {
-    handleFirestoreError(err, OperationType.WRITE, `${ALERTS_COLLECTION}/${alert.id || 'new'}`);
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-export async function deleteAlertFromCloud(alertId: string) {
-  if (quotaState.isExhausted) return;
+export async function deleteAlertFromCloud(alertId: string, explicitUid?: string) {
+  const uid = getActiveUid(explicitUid);
+  if (quotaState.isExhausted || !uid) return;
+  const cleanId = alertId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${uid}/alerts/${cleanId}`;
   try {
-    const docRef = doc(db, ALERTS_COLLECTION, alertId);
-    await deleteDoc(docRef);
+    await deleteDoc(doc(db, 'users', uid, 'alerts', cleanId));
   } catch (err: any) {
-    handleFirestoreError(err, OperationType.DELETE, `${ALERTS_COLLECTION}/${alertId}`);
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }

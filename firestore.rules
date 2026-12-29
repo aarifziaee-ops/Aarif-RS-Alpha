@@ -1,8 +1,258 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Helper Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'aarifwaghoo@gmail.com' ||
+        request.auth.token.email == 'aarifziaee@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 3. Entity Validators
+    function isValidMarketList(listVal) {
+      return listVal is list && listVal.size() >= 1 && listVal.size() <= 5 &&
+        listVal.hasOnly(['IN', 'US', 'CRYPTO', 'PSX']);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'status', 'plan', 'allowedMarkets',
+          'trialStartedAt', 'trialEndsAt', 'disclaimerAccepted',
+          'referralCode', 'referredBy', 'referralBonusDays',
+          'aiUsageDate', 'aiUsageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'status', 'plan', 'allowedMarkets',
+          'trialStartedAt', 'trialEndsAt', 'subscriptionEndsAt',
+          'disclaimerAccepted', 'disclaimerAcceptedAt',
+          'referralCode', 'referredBy', 'referralBonusDays',
+          'aiUsageDate', 'aiUsageCount', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.status in ['trial', 'active', 'expired', 'blocked'] &&
+        data.plan in ['trial', 'india_pro', 'global_all'] &&
+        isValidMarketList(data.allowedMarkets) &&
+        data.trialStartedAt is timestamp &&
+        data.trialEndsAt is timestamp &&
+        (!('subscriptionEndsAt' in data) || data.subscriptionEndsAt == null || data.subscriptionEndsAt is timestamp) &&
+        data.disclaimerAccepted is bool &&
+        (!('disclaimerAcceptedAt' in data) || data.disclaimerAcceptedAt == null || data.disclaimerAcceptedAt is timestamp) &&
+        data.referralCode is string && data.referralCode.size() >= 3 && data.referralCode.size() <= 24 &&
+        data.referralCode.matches('^[A-Z0-9_\\-]+$') &&
+        data.referredBy is string && data.referredBy.size() <= 24 &&
+        data.referralBonusDays is number && data.referralBonusDays >= 0 && data.referralBonusDays <= 3650 &&
+        data.aiUsageDate is string && data.aiUsageDate.size() <= 12 &&
+        data.aiUsageCount is number && data.aiUsageCount >= 0 && data.aiUsageCount <= 500 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserWatchlist(data, userId, watchlistId) {
+      return data.keys().hasAll(['id', 'uid', 'name', 'items', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'name', 'items', 'updatedAt']) &&
+        data.id is string && data.id == watchlistId && data.id.size() <= 128 &&
+        data.uid is string && data.uid == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.items is list && data.items.size() <= 300 &&
+        data.updatedAt is number;
+    }
+
+    function isValidUserPortfolio(data, userId, marketKey) {
+      return data.keys().hasAll(['id', 'uid', 'cash', 'positions', 'history', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'cash', 'positions', 'history', 'updatedAt']) &&
+        data.id is string && data.id == marketKey && data.id.size() <= 64 &&
+        data.uid is string && data.uid == userId &&
+        data.cash is number && data.cash >= 0 &&
+        data.positions is list && data.positions.size() <= 200 &&
+        data.history is list && data.history.size() <= 500 &&
+        data.updatedAt is number;
+    }
+
+    function isValidUserAlert(data, userId, alertId) {
+      return data.keys().hasAll(['id', 'uid', 'symbol', 'targetPrice']) &&
+        data.keys().hasOnly(['id', 'uid', 'symbol', 'targetPrice', 'alertType', 'triggered', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == alertId && data.id.size() <= 128 &&
+        data.uid is string && data.uid == userId &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32 &&
+        data.targetPrice is number &&
+        (!('alertType' in data) || (data.alertType is string && data.alertType.size() <= 32)) &&
+        (!('triggered' in data) || data.triggered is bool) &&
+        (!('createdAt' in data) || data.createdAt is number) &&
+        (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidCoupon(data, couponCode) {
+      return data.keys().hasAll(['code', 'type', 'value', 'applicablePlan', 'active', 'maxUses', 'usedCount', 'description', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'type', 'value', 'applicablePlan', 'active', 'maxUses', 'usedCount', 'description', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code == couponCode && data.code.size() >= 3 && data.code.size() <= 24 &&
+        data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.type in ['percent', 'flat'] &&
+        data.value is number && data.value > 0 && data.value <= 100000 &&
+        data.applicablePlan in ['all', 'india_pro', 'global_all'] &&
+        data.active is bool &&
+        data.maxUses is number && data.maxUses >= 0 && data.maxUses <= 1000000 &&
+        data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 1000000 &&
+        data.description is string && data.description.size() <= 160 &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['psxEnabledForUsers', 'whatsappNumber', 'supportEmail', 'updatedAt']) &&
+        data.keys().hasOnly(['psxEnabledForUsers', 'whatsappNumber', 'supportEmail', 'updatedAt']) &&
+        data.psxEnabledForUsers is bool &&
+        data.whatsappNumber is string && data.whatsappNumber.size() >= 7 && data.whatsappNumber.size() <= 24 &&
+        data.supportEmail is string && data.supportEmail.size() >= 3 && data.supportEmail.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Connection Validation Test Document (Startup check)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // 5. Public App Settings (Feature flags & support contact)
+    match /app_settings/{settingId} {
+      allow get: if settingId == 'public';
+      allow create, update: if isAdmin() && settingId == 'public' &&
+        isValidAppSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+    }
+
+    // 6. Discount Coupons (Signed-in users can look up a code by exact ID; only Admin can list or mutate)
+    match /coupons/{couponCode} {
+      allow get: if isVerified() && isValidId(couponCode);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(couponCode) &&
+        isValidCoupon(incoming(), couponCode) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(couponCode) &&
+        isValidCoupon(incoming(), couponCode) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(couponCode);
+    }
+
+    // 7. User Profiles & Per-User Private Subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Users can ONLY create their own initial 7-day trial doc with server-verified timestamps
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().status == 'trial' &&
+        incoming().plan == 'trial' &&
+        (!('subscriptionEndsAt' in incoming()) || incoming().subscriptionEndsAt == null) &&
+        incoming().referralBonusDays == 0 &&
+        incoming().trialStartedAt == request.time &&
+        incoming().trialEndsAt <= request.time + duration.value(7, 'd') + duration.value(1, 'h') &&
+        incoming().trialEndsAt >= request.time + duration.value(6, 'd') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Updates: Admin can manage subscription/plan/notes; Owner can only accept disclaimer, set referredBy once, or update AI daily usage
+      allow update: if isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().trialStartedAt == existing().trialStartedAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) && (
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['disclaimerAccepted', 'disclaimerAcceptedAt', 'referredBy', 'updatedAt']) &&
+                incoming().disclaimerAccepted == true &&
+                incoming().disclaimerAcceptedAt == request.time &&
+                (existing().referredBy == '' || incoming().referredBy == existing().referredBy)
+              ) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['aiUsageDate', 'aiUsageCount', 'updatedAt'])
+              ) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // Private Watchlists
+      match /watchlists/{watchlistId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId) &&
+          isValidUserWatchlist(incoming(), userId, watchlistId);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId) &&
+          isValidUserWatchlist(incoming(), userId, watchlistId) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId);
+      }
+
+      // Private Paper Portfolios
+      match /portfolio/{marketKey} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(marketKey);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(marketKey) &&
+          isValidUserPortfolio(incoming(), userId, marketKey);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(marketKey) &&
+          isValidUserPortfolio(incoming(), userId, marketKey) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(marketKey);
+      }
+
+      // Private Alerts
+      match /alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(alertId) &&
+          isValidUserAlert(incoming(), userId, alertId);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(alertId) &&
+          isValidUserAlert(incoming(), userId, alertId) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+      }
     }
   }
 }

@@ -1,58 +1,130 @@
 {
   "entities": {
-    "watchlists": {
-      "title": "Watchlists",
-      "description": "Custom user watchlists and stocks",
+    "UserProfile": {
+      "title": "User Profile & Subscription",
+      "description": "Authenticated user profile, 7-day trial timestamps, paid plan entitlements, referral code, and disclaimer acceptance.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["trial", "active", "expired", "blocked"] },
+        "plan": { "type": "string", "enum": ["trial", "india_pro", "global_all"] },
+        "allowedMarkets": { "type": "array" },
+        "trialStartedAt": { "type": "string", "format": "date-time" },
+        "trialEndsAt": { "type": "string", "format": "date-time" },
+        "subscriptionEndsAt": { "type": "string", "format": "date-time" },
+        "disclaimerAccepted": { "type": "boolean" },
+        "disclaimerAcceptedAt": { "type": "string", "format": "date-time" },
+        "referralCode": { "type": "string", "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "referredBy": { "type": "string", "maxLength": 24 },
+        "referralBonusDays": { "type": "number" },
+        "aiUsageDate": { "type": "string", "maxLength": 12 },
+        "aiUsageCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "status", "plan", "allowedMarkets", "trialStartedAt", "trialEndsAt", "disclaimerAccepted", "referralCode", "referredBy", "referralBonusDays", "aiUsageDate", "aiUsageCount", "createdAt", "updatedAt"]
+    },
+    "UserWatchlist": {
+      "title": "User Watchlist",
+      "description": "Private stock watchlist owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
         "items": { "type": "array" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["id", "name"]
+      "required": ["id", "uid", "name", "items", "updatedAt"]
     },
-    "trades": {
-      "title": "Paper Trading Orders",
-      "description": "Open and closed trading positions",
+    "UserPortfolio": {
+      "title": "User Paper Portfolio",
+      "description": "Private per-market paper portfolio owned by a user.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "symbol": { "type": "string" },
-        "type": { "type": "string" },
-        "shares": { "type": "number" },
-        "entryPrice": { "type": "number" },
-        "exitPrice": { "type": "number" },
-        "status": { "type": "string" },
-        "pnl": { "type": "number" },
-        "timestamp": { "type": "number" }
-      },
-      "required": ["id", "symbol", "type", "shares", "entryPrice"]
-    },
-    "portfolio": {
-      "title": "User Portfolio Balance",
-      "description": "Paper trading cash balance and equity",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
         "cash": { "type": "number" },
+        "positions": { "type": "array" },
+        "history": { "type": "array" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["id", "cash"]
+      "required": ["id", "uid", "cash", "positions", "history", "updatedAt"]
     },
-    "alerts": {
-      "title": "Price Alerts",
-      "description": "Target price and stop loss alerts",
+    "UserAlert": {
+      "title": "User Price Alert",
+      "description": "Private target or stop-loss alert owned by a user.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "symbol": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "symbol": { "type": "string", "maxLength": 32 },
         "targetPrice": { "type": "number" },
-        "alertType": { "type": "string" },
+        "alertType": { "type": "string", "maxLength": 32 },
         "triggered": { "type": "boolean" },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "symbol", "targetPrice"]
+      "required": ["id", "uid", "symbol", "targetPrice"]
+    },
+    "Coupon": {
+      "title": "Discount Coupon",
+      "description": "Admin-managed promotional discount or bonus trial coupon.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["percent", "flat"] },
+        "value": { "type": "number" },
+        "applicablePlan": { "type": "string", "enum": ["all", "india_pro", "global_all"] },
+        "active": { "type": "boolean" },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 160 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "type", "value", "applicablePlan", "active", "maxUses", "usedCount", "description", "createdAt", "updatedAt"]
+    },
+    "AppSettings": {
+      "title": "Public App Settings",
+      "description": "Admin-controlled feature flags and support contact settings.",
+      "type": "object",
+      "properties": {
+        "psxEnabledForUsers": { "type": "boolean" },
+        "whatsappNumber": { "type": "string", "maxLength": 24 },
+        "supportEmail": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["psxEnabledForUsers", "whatsappNumber", "supportEmail", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user subscription, trial, referral, and disclaimer profile."
+    },
+    "/users/{userId}/watchlists/{watchlistId}": {
+      "schema": { "$ref": "#/entities/UserWatchlist" },
+      "description": "Per-user private stock watchlists."
+    },
+    "/users/{userId}/portfolio/{marketKey}": {
+      "schema": { "$ref": "#/entities/UserPortfolio" },
+      "description": "Per-user private paper trading portfolios."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/UserAlert" },
+      "description": "Per-user price alerts."
+    },
+    "/coupons/{couponCode}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Discount coupons validated on upgrade and managed by admin."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Public feature flags such as PSX user visibility and support contact details."
     }
   }
 }

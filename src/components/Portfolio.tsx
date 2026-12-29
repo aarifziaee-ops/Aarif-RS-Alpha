@@ -44,14 +44,23 @@ const getPortfolioData = (marketType: 'in' | 'us' | 'psx'): PortfolioData => {
 
 export function Portfolio({
   onTrade,
-  initialMarket = 'in'
+  initialMarket = 'in',
+  psxVisible = false
 }: {
   onTrade?: (symbol: string) => void;
   initialMarket?: string;
+  psxVisible?: boolean;
 }) {
-  const isInitialPsx = initialMarket === 'psx' || initialMarket === 'halal_psx';
+  const isInitialPsx = psxVisible && (initialMarket === 'psx' || initialMarket === 'halal_psx');
   const isInitialUS = initialMarket === 'us' || initialMarket === 'us_stocks' || initialMarket === 'crypto' || initialMarket === 'halal_us';
   const [activeMarket, setActiveMarket] = useState<'in' | 'us' | 'psx'>(isInitialPsx ? 'psx' : (isInitialUS ? 'us' : 'in'));
+
+  useEffect(() => {
+    if (!psxVisible && activeMarket === 'psx') {
+      setActiveMarket('in');
+      setData(getPortfolioData('in'));
+    }
+  }, [psxVisible, activeMarket]);
 
   const isDollar = activeMarket === 'us';
   const isPsx = activeMarket === 'psx';
@@ -319,15 +328,17 @@ export function Portfolio({
             >
               <span>🇺🇸 US & Crypto ($)</span>
             </button>
-            <button
-              onClick={() => handleMarketChange('psx')}
-              className={cn(
-                "px-2.5 py-1 text-xs font-bold rounded transition-colors flex items-center gap-1",
-                activeMarket === 'psx' ? "bg-[#00a859] text-white shadow font-bold" : "text-[#848e9c] hover:text-white"
-              )}
-            >
-              <span>🇵🇰 Pakistan (₨)</span>
-            </button>
+            {psxVisible && (
+              <button
+                onClick={() => handleMarketChange('psx')}
+                className={cn(
+                  "px-2.5 py-1 text-xs font-bold rounded transition-colors flex items-center gap-1",
+                  activeMarket === 'psx' ? "bg-[#00a859] text-white shadow font-bold" : "text-[#848e9c] hover:text-white"
+                )}
+              >
+                <span>🇵🇰 Pakistan (₨)</span>
+              </button>
+            )}
           </div>
 
           <button 

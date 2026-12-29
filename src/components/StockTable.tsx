@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronUp, ChevronDown, ArrowRight, Plus, BarChart2, LayoutGrid, List } from 'lucide-react';
-import { ScanResult, isDollarSymbol, isStrategyPassed, isHalalStock, getCurrencySymbol, getMatchedStrategies, getMatchedStrategyCount, getBuyRecommendation } from '../lib/types';
+import { ScanResult, isDollarSymbol, isStrategyPassed, getCurrencySymbol, getMatchedStrategies, getMatchedStrategyCount, getBuyRecommendation } from '../lib/types';
+import { evaluateShariahCompliance, ShariahStandard } from '../lib/shariah';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -17,6 +18,8 @@ interface StockTableProps {
   onToggleWatchlist?: (stock: ScanResult) => void;
   onBuyStock?: (stock: ScanResult) => void;
   onBacktestStock?: (stock: ScanResult) => void;
+  shariahStandard?: ShariahStandard;
+  shariahTick?: number;
 }
 
 type SortKey = 'name' | 'weeklyClose' | 'strategyCount' | 'rsValue' | 'emaBullish' | 'rsPositive' | 'todayChange' | 'volume' | 'riskPct' | 'buyRec';
@@ -26,7 +29,7 @@ type SortState = {
   dir: 'asc' | 'desc';
 };
 
-export function StockTable({ results, onSelect, selectedSymbol, strategy, watchlist = [], onToggleWatchlist, onBuyStock, onBacktestStock }: StockTableProps) {
+export function StockTable({ results, onSelect, selectedSymbol, strategy, watchlist = [], onToggleWatchlist, onBuyStock, onBacktestStock, shariahStandard = 'tasis' }: StockTableProps) {
   const [sort, setSort] = useState<SortState>({ key: 'name', dir: 'asc' });
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
 
@@ -122,6 +125,7 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
               : 'Matches 0 strategies';
             const buyRec = getBuyRecommendation(result, strategy);
             const isTopPick = buyRec.buy === 'YES' && matchedCount >= 2 && (result.riskPct ?? Infinity) <= 5.0;
+            const shariahEval = evaluateShariahCompliance(result.symbol, shariahStandard, result.sector);
 
             return (
               <div
@@ -171,8 +175,8 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                       </div>
                       <div className="flex items-center gap-2 text-[10px] text-[#848e9c]">
                         <span className="font-mono">{result.symbol}</span>
-                        {isHalalStock(result.symbol) && (
-                          <span className="text-[9px] bg-[#10b981]/20 text-[#10b981] px-1 py-0.5 rounded font-mono font-bold border border-[#10b981]/40" title="Shariah / Halal Compliant Stock">
+                        {shariahEval.status === 'PASS' && (
+                          <span className="text-[9px] bg-[#10b981]/20 text-[#10b981] px-1 py-0.5 rounded font-mono font-bold border border-[#10b981]/40" title={shariahEval.reason}>
                             🌙 HALAL
                           </span>
                         )}
@@ -294,6 +298,7 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                 : 'Matches 0 strategies';
               const buyRec = getBuyRecommendation(result, strategy);
               const isTopPick = buyRec.buy === 'YES' && matchedCount >= 2 && (result.riskPct ?? Infinity) <= 5.0;
+              const shariahEval = evaluateShariahCompliance(result.symbol, shariahStandard, result.sector);
 
               return (
                 <tr 
@@ -315,8 +320,8 @@ export function StockTable({ results, onSelect, selectedSymbol, strategy, watchl
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="font-bold">{result.name}</span>
-                          {isHalalStock(result.symbol) && (
-                            <span className="text-[9px] bg-[#10b981]/20 text-[#10b981] px-1.5 py-0.5 rounded font-mono font-bold border border-[#10b981]/40" title="Shariah / Halal Compliant Stock">
+                          {shariahEval.status === 'PASS' && (
+                            <span className="text-[9px] bg-[#10b981]/20 text-[#10b981] px-1.5 py-0.5 rounded font-mono font-bold border border-[#10b981]/40" title={shariahEval.reason}>
                               🌙 HALAL
                             </span>
                           )}

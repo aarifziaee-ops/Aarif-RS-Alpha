@@ -6,7 +6,21 @@ import { useReactToPrint } from 'react-to-print';
 import { cn } from './StockTable';
 import { safeFetch } from '../lib/api';
 
-export function AnalysisPanel() {
+interface AnalysisPanelProps {
+  dailyAiUsed?: number;
+  dailyAiLimit?: number;
+  isAdmin?: boolean;
+  psxVisible?: boolean;
+  onReportGenerated?: () => void;
+}
+
+export function AnalysisPanel({
+  dailyAiUsed = 0,
+  dailyAiLimit = 10,
+  isAdmin = false,
+  psxVisible = false,
+  onReportGenerated
+}: AnalysisPanelProps = {}) {
   const [symbol, setSymbol] = useState('');
   const [type, setType] = useState<'fa' | 'ta' | 'qa'>('fa');
   const [qaMarket, setQaMarket] = useState<'indian' | 'us' | 'pakistan'>('indian');
@@ -16,9 +30,15 @@ export function AnalysisPanel() {
   const contentRef = useRef<HTMLDivElement>(null);
   const reactToPrintFn = useReactToPrint({ contentRef });
 
+  const quotaReached = !isAdmin && dailyAiLimit > 0 && dailyAiUsed >= dailyAiLimit;
+
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
     if (type !== 'qa' && !symbol) return;
+    if (quotaReached) {
+      setError(`Daily AI report limit reached (${dailyAiUsed}/${dailyAiLimit}). Your quota resets tomorrow to keep service charges zero.`);
+      return;
+    }
 
     setLoading(true);
     setResult(null);
@@ -46,6 +66,7 @@ export function AnalysisPanel() {
       }
       
       setResult(data.result);
+      onReportGenerated?.();
     } catch (err: any) {
       const displayMsg = err?.message?.includes('Failed to fetch')
         ? 'Network request failed. Please verify connection and try again.'
@@ -59,13 +80,23 @@ export function AnalysisPanel() {
   return (
     <div className="flex-1 flex flex-col p-4 md:p-8 lg:p-12 overflow-y-auto w-full">
       <div className="w-full max-w-5xl mx-auto flex flex-col">
-        <div className="mb-8">
-          <h2 className="text-2xl md:text-3xl font-bold text-white mb-2">Aarif's Fundamental and Technical Analysis Report</h2>
-          <p className="text-sm text-[#848e9c]">
-            F/A is based on Goldman Sachs Fundamental Analysis<br />
-            T/A is based on Morgan Stanley Technical Analysis<br />
-            Q/A is based on Renaissance Technologies Quantitative Scanner
-          </p>
+        <div className="mb-8 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div>
+            <h2 className="text-2xl md:text-3xl font-bold text-white mb-2">Aarif's Fundamental and Technical Analysis Report</h2>
+            <p className="text-sm text-[#848e9c]">
+              F/A is based on Goldman Sachs Fundamental Analysis<br />
+              T/A is based on Morgan Stanley Technical Analysis<br />
+              Q/A is based on Renaissance Technologies Quantitative Scanner
+            </p>
+          </div>
+          {!isAdmin && (
+            <div className="px-3.5 py-2 rounded-lg bg-[#1e222d] border border-[#2a2e39] text-xs font-mono shrink-0 self-start">
+              <span className="text-[#848e9c]">Daily AI Reports: </span>
+              <span className={quotaReached ? 'text-[#f44336] font-bold' : 'text-[#00ff9d] font-bold'}>
+                {dailyAiUsed} / {dailyAiLimit}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="bg-[#1e222d] border border-[#2a2e39] rounded-xl p-6 lg:p-8 mb-10 w-full shrink-0 shadow-lg">
@@ -133,16 +164,18 @@ export function AnalysisPanel() {
                   >
                     <Globe className="w-4 h-4" /> US Market
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setQaMarket('pakistan')}
-                    className={cn(
-                      "flex-1 py-4 text-sm font-bold flex items-center justify-center gap-2 transition-colors sm:border-l border-[#2a2e39]",
-                      qaMarket === 'pakistan' ? "bg-[#00a859] text-white" : "text-[#848e9c] hover:bg-[#2a2e39] hover:text-white"
-                    )}
-                  >
-                    <Globe className="w-4 h-4" /> Pakistan (PSX)
-                  </button>
+                  {psxVisible && (
+                    <button
+                      type="button"
+                      onClick={() => setQaMarket('pakistan')}
+                      className={cn(
+                        "flex-1 py-4 text-sm font-bold flex items-center justify-center gap-2 transition-colors sm:border-l border-[#2a2e39]",
+                        qaMarket === 'pakistan' ? "bg-[#00a859] text-white" : "text-[#848e9c] hover:bg-[#2a2e39] hover:text-white"
+                      )}
+                    >
+                      <Globe className="w-4 h-4" /> Pakistan (PSX)
+                    </button>
+                  )}
                 </div>
                 <button
                   type="submit"
