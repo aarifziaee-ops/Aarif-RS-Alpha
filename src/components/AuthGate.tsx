@@ -24,6 +24,8 @@ export function AuthGate({ whatsappNumber, supportEmail }: AuthGateProps) {
         setError('Sign-in was cancelled. Please complete the Google popup to continue.');
       } else if (code === 'auth/popup-blocked') {
         setError('Popup was blocked by your browser. Please allow popups for this site and retry.');
+      } else if (code === 'auth/network-request-failed') {
+        setError('Network error reaching Google Auth. Please check your internet connection, disable VPN/ad-blockers blocking Firebase, and try again.');
       } else {
         setError(err?.message || 'Unable to sign in with Google. Please try again.');
       }

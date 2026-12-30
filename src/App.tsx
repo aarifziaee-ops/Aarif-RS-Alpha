@@ -277,11 +277,25 @@ export default function App() {
   useEffect(() => {
     if (!user?.uid) return;
     setProfileLoaded(false);
-    const unsubProfile = subscribeUserProfile(user.uid, (p) => {
-      setProfile(p);
+    const timeoutId = setTimeout(() => {
       setProfileLoaded(true);
-    });
-    return () => unsubProfile();
+    }, 8000);
+    const unsubProfile = subscribeUserProfile(
+      user.uid,
+      (p) => {
+        clearTimeout(timeoutId);
+        setProfile(p);
+        setProfileLoaded(true);
+      },
+      () => {
+        clearTimeout(timeoutId);
+        setProfileLoaded(true);
+      }
+    );
+    return () => {
+      clearTimeout(timeoutId);
+      unsubProfile();
+    };
   }, [user?.uid]);
 
   // Guard restricted markets & Admin view dynamically

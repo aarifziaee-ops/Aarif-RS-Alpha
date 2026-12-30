@@ -2,6 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   collection,
   doc,
   setDoc,
@@ -42,28 +43,40 @@ export interface FirestoreErrorInfo {
 }
 
 // Initialize Firebase App
+const hasRequiredFirebaseConfig = Boolean(
+  firebaseConfig?.apiKey &&
+  firebaseConfig?.projectId &&
+  firebaseConfig?.authDomain &&
+  firebaseConfig?.appId
+);
+
+if (!hasRequiredFirebaseConfig) {
+  console.error('Please check your Firebase configuration.');
+}
+
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Initialize Firestore with specific database ID from config
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
-
-// Startup connection check per Firebase Integration guidelines
-async function testConnection() {
+// Initialize Firestore with explicit database ID and auto-detected long polling
+// so connections stay reliable inside iframes, mobile networks, and strict proxies.
+export const db = (() => {
+  const dbId = firebaseConfig.firestoreDatabaseId || undefined;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      dbId
+    );
+  } catch {
+    return dbId ? getFirestore(app, dbId) : getFirestore(app);
   }
-}
-testConnection();
+})();
 
 // --- Quota & Circuit Breaker Management ---
 
@@ -92,6 +105,63 @@ try {
 } catch {
   // Ignore sessionStorage errors
 }
+
+// Automatically reconnect Firestore when the browser regains connectivity (unless quota-paused)
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (!quotaState.isExhausted) {
+      enableNetwork(db).catch(() => {});
+    }
+  });
+}
+
+// Startup connection check per Firebase Integration guidelines
+async function testConnection() {
+  if (!hasRequiredFirebaseConfig) return;
+  if (quotaState.isExhausted) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  try {
+    await auth.authStateReady();
+  } catch {
+    // Proceed even if auth state initialization had a transient issue
+  }
+
+  if (quotaState.isExhausted) return;
+
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const isTransientNetworkError =
+      message.includes('auth/network-request-failed') ||
+      message.includes('Fetching auth token failed') ||
+      message.includes('Failed to fetch') ||
+      message.includes('NetworkError') ||
+      (typeof navigator !== 'undefined' && !navigator.onLine);
+
+    if (isTransientNetworkError) {
+      console.warn(
+        '[Firestore] Transient network error while reaching Firebase. Operating in offline cache mode until connectivity returns.'
+      );
+      return;
+    }
+
+    if (message.includes('the client is offline')) {
+      console.warn(
+        '[Firestore] Client is currently offline or blocked from reaching Cloud Firestore. Retrying automatically when network is available.'
+      );
+      return;
+    }
+
+    if (message.includes('not-found') || message.includes('permission-denied')) {
+      return;
+    }
+
+    console.warn('[Firestore] Startup connection notice:', message);
+  }
+}
+testConnection();
 
 const quotaListeners = new Set<(state: QuotaState) => void>();
 

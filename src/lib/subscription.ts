@@ -302,7 +302,8 @@ export async function ensureUserProfile(user: User): Promise<void> {
 
 export function subscribeUserProfile(
   uid: string,
-  callback: (profile: UserProfile | null) => void
+  callback: (profile: UserProfile | null) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = `users/${uid}`;
   return onSnapshot(
@@ -312,6 +313,7 @@ export function subscribeUserProfile(
     },
     (err) => {
       handleFirestoreError(err, OperationType.GET, path);
+      if (onError) onError(err);
     }
   );
 }
